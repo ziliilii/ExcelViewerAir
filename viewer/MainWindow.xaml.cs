@@ -141,8 +141,6 @@ public partial class MainWindow : IViewerWindow
 
     void IViewerWindow.OpenPath(string path) => OpenFileAsync(path);
 
-    void IViewerWindow.StartEdit(string path) => StartEditCopy(path);
-
     void IViewerWindow.BringToFront() => WindowFocus.BringToFront(this);
 
     // ================= 打开 / 加载 =================
@@ -603,18 +601,7 @@ public partial class MainWindow : IViewerWindow
 
     private void OnExitClick(object sender, RoutedEventArgs e) => Close();
 
-    private void OnEditCopyClick(object sender, RoutedEventArgs e)
-    {
-        if (_filePath is null)
-        {
-            OnOpenClick(sender, e);
-            return;
-        }
-
-        StartEditCopy(_filePath);
-    }
-
-    /// <summary>手动选择另一个文件（通常是编辑后的副本）来和当前文件比对。</summary>
+    /// <summary>手动选择另一个文件来和当前文件比对。</summary>
     private void OnDiffWithClick(object sender, RoutedEventArgs e)
     {
         var dlg = new OpenFileDialog
@@ -970,127 +957,6 @@ public partial class MainWindow : IViewerWindow
     }
 
     // ================= 改动比对 / 写回 =================
-
-    /// <summary>
-    /// 「用副本编辑」：把原文件复制到工作区 → 用 Excel/WPS 打开副本 → 等它关闭 → 自动进改动比对。
-    /// 原文件全程只被读一次，不会被编辑器锁定，也不会被直接改写。
-    /// </summary>
-    public async void StartEditCopy(string sourcePath)
-    {
-        if (!File.Exists(sourcePath))
-        {
-            ShowBusyError($"找不到文件：{sourcePath}");
-            return;
-        }
-
-        if (_editInProgress)
-        {
-            // 这扇窗口已经在走一次编辑流程（「用副本编辑」点了两次）：不再复制第二份副本 ——
-            // 两份副本都改完时"该把哪份写回原文件"就说不清了
-            WindowFocus.BringToFront(this);
-            return;
-        }
-
-        var editor = EditSession.FindEditor();
-        if (editor is null)
-        {
-            ShowBusyError("没有找到 Excel / WPS，先用只读方式打开这个文件。");
-            OpenFileAsync(sourcePath);
-            return;
-        }
-
-        string copy;
-        try
-        {
-            copy = TempWorkspace.CreateCopy(sourcePath);
-        }
-        catch (Exception ex)
-        {
-            ShowBusyError("复制到工作区没能完成：" + ex.Message);
-            return;
-        }
-
-        // 先把原文件只读显示出来，用户编辑时也有个参照
-        OpenFileAsync(sourcePath);
-        _editingPath = sourcePath;
-        _editingCopy = copy;
-        _editInProgress = true;
-
-        ShowBusy("已用副本打开编辑器…", $"编辑的是副本：{copy}\n保存后在 Excel 里关闭它，这里会自动弹出改动比对。");
-
-        try
-        {
-            var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(editor, $"\"{copy}\"")
-            {
-                UseShellExecute = false,
-            });
-
-            if (proc is null)
-            {
-                HideBusy();
-                return;
-            }
-
-            // 等编辑器退出（不阻塞 UI），退出后再等文件写稳定再比对
-            await Task.Run(() =>
-            {
-                proc.WaitForExit();
-                WaitForFileSettled(copy, TimeSpan.FromSeconds(15));
-            });
-
-            HideBusy();
-            ShowDiffAsync(sourcePath, copy);
-        }
-        catch (Exception ex)
-        {
-            HideBusy();
-            ShowBusyError("启动编辑器没能完成：" + ex.Message);
-        }
-        finally
-        {
-            _editInProgress = false;
-        }
-    }
-
-    private string? _editingPath;
-    private string? _editingCopy;
-    private bool _editInProgress;
-
-    /// <summary>等到文件大小与时间戳稳定（避免读到正在写入的半成品）。</summary>
-    private static void WaitForFileSettled(string path, TimeSpan timeout)
-    {
-        var deadline = DateTime.UtcNow + timeout;
-        long lastSize = -1;
-        DateTime lastWrite = DateTime.MinValue;
-        var stable = 0;
-
-        while (DateTime.UtcNow < deadline)
-        {
-            try
-            {
-                var info = new FileInfo(path);
-                if (info.Exists && info.Length == lastSize && info.LastWriteTimeUtc == lastWrite)
-                {
-                    if (++stable >= 2)
-                    {
-                        return;
-                    }
-                }
-                else
-                {
-                    stable = 0;
-                    lastSize = info.Exists ? info.Length : -1;
-                    lastWrite = info.Exists ? info.LastWriteTimeUtc : DateTime.MinValue;
-                }
-            }
-            catch (IOException)
-            {
-                stable = 0;
-            }
-
-            Thread.Sleep(400);
-        }
-    }
 
 
     /// <summary>

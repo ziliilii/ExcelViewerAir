@@ -58,9 +58,6 @@ internal enum OpenKind
 
     /// <summary>只读查看。</summary>
     View,
-
-    /// <summary>用副本编辑（复制到工作区 → 用 Excel 打开副本 → 关掉后弹改动比对）。</summary>
-    Edit,
 }
 
 /// <summary>
@@ -86,8 +83,6 @@ internal sealed class OpenRequest
 
     public static OpenRequest View(string path) => new(OpenKind.View, FileKey.Of(path));
 
-    public static OpenRequest Edit(string path) => new(OpenKind.Edit, FileKey.Of(path));
-
     /// <summary>
     /// 从命令行认出「这次要打开哪个表」。
     ///
@@ -97,23 +92,12 @@ internal sealed class OpenRequest
     /// </summary>
     public static OpenRequest? FromCommandLine(string[] args)
     {
-        for (var i = 0; i < args.Length; i++)
+        if (args.Any(a => a.StartsWith('-')))
         {
-            if (!args[i].StartsWith('-'))
-            {
-                continue;
-            }
-
-            if (!args[i].Equals("--edit", StringComparison.OrdinalIgnoreCase))
-            {
-                return null;
-            }
-
-            var target = args.Skip(i + 1).FirstOrDefault(a => !a.StartsWith('-'));
-            return target is null ? None : Edit(target);
+            return null;
         }
 
-        var file = args.FirstOrDefault(a => !a.StartsWith('-') && a.Length > 0);
+        var file = args.FirstOrDefault(a => a.Length > 0);
         return file is null ? None : View(file);
     }
 
@@ -121,7 +105,6 @@ internal sealed class OpenRequest
     public string Encode() => Kind switch
     {
         OpenKind.None => "none",
-        OpenKind.Edit => "edit\t" + Base64(Path),
         _ => "view\t" + Base64(Path),
     };
 
@@ -155,13 +138,8 @@ internal sealed class OpenRequest
             return null;
         }
 
-        if (kind.Equals("view", StringComparison.OrdinalIgnoreCase))
-        {
-            return new OpenRequest(OpenKind.View, FileKey.Of(path));
-        }
-
-        return kind.Equals("edit", StringComparison.OrdinalIgnoreCase)
-            ? new OpenRequest(OpenKind.Edit, FileKey.Of(path))
+        return kind.Equals("view", StringComparison.OrdinalIgnoreCase)
+            ? new OpenRequest(OpenKind.View, FileKey.Of(path))
             : null;
     }
 

@@ -205,7 +205,7 @@ public partial class App : Application
         {
             var pair = args.Where(a => !a.StartsWith('-') && File.Exists(a)).Take(2).ToArray();
             var outPath = args.FirstOrDefault(a => a.StartsWith("--out=", StringComparison.OrdinalIgnoreCase))?[6..];
-            exitCode = pair.Length == 2 ? EditSession.DumpJson(pair[0], pair[1], outPath) : 1;
+            exitCode = pair.Length == 2 ? DiffJsonOutput.DumpJson(pair[0], pair[1], outPath) : 1;
         }
         else if (Has("--dedup-selftest"))
         {

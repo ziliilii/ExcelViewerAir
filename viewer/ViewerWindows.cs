@@ -15,9 +15,6 @@ internal interface IViewerWindow
     /// <summary>只读打开一个文件（同一个窗口可以换文件）。</summary>
     void OpenPath(string path);
 
-    /// <summary>「用副本编辑」：复制到工作区 → 用 Excel 打开副本 → 关掉后弹改动比对。</summary>
-    void StartEdit(string path);
-
     /// <summary>提到前台（最小化时先还原）。</summary>
     void BringToFront();
 }
@@ -84,28 +81,13 @@ internal sealed class ViewerWindows
         {
             existing.BringToFront();
             Touch(existing);
-
-            // 用副本编辑：比对视图不能就地重开，其余情况都只是在原窗口里再起一次编辑流程
-            if (request.Kind == OpenKind.Edit)
-            {
-                existing.StartEdit(request.Path);
-            }
-
             return;
         }
 
         var window = FindEmpty() ?? Track(create());
         window.BringToFront();
         Touch(window);
-
-        if (request.Kind == OpenKind.Edit)
-        {
-            window.StartEdit(request.Path);
-        }
-        else
-        {
-            window.OpenPath(request.Path);
-        }
+        window.OpenPath(request.Path);
     }
 
     private IViewerWindow Track(IViewerWindow window)

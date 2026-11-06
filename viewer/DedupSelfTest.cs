@@ -72,9 +72,6 @@ internal static class DedupSelfTest
         Check("没有参数 → 只定位窗口",
             OpenRequest.FromCommandLine(Array.Empty<string>()) is { Kind: OpenKind.None });
 
-        Check("--edit → 用副本编辑",
-            OpenRequest.FromCommandLine(new[] { "--edit", @"test\Item.xlsx" }) is { Kind: OpenKind.Edit });
-
         Check("--diff 不参与去重",
             OpenRequest.FromCommandLine(new[] { "--diff", @"test\Item.xlsx", @"test\Level.xlsx" }) is null);
 
@@ -100,9 +97,6 @@ internal static class DedupSelfTest
         Check("查看请求能原样解回来",
             decoded is { Kind: OpenKind.View } && decoded.Path == FileKey.Of(tricky),
             decoded?.Path);
-
-        Check("编辑请求也能往返",
-            OpenRequest.Decode(OpenRequest.Edit(tricky).Encode()) is { Kind: OpenKind.Edit });
 
         Check("空请求能往返",
             OpenRequest.Decode(OpenRequest.None.Encode()) is { Kind: OpenKind.None });
@@ -184,24 +178,6 @@ internal static class DedupSelfTest
         diffTracker.Dispatch(OpenRequest.View(@"C:\配置\Item.xlsx"), CreateDiff);
         Check("正在看改动比对的窗口不会被当成空窗口占用",
             diffCreated.Count == 1 && diffWindow.Calls.Count == 0);
-
-        // 同一个表的「用副本编辑」要落在原窗口上，不能再复制一份副本出去
-        var editTracker = new ViewerWindows();
-        var editCreated = new List<FakeWindow>();
-        FakeWindow CreateEdit()
-        {
-            var window = new FakeWindow();
-            editCreated.Add(window);
-            return window;
-        }
-
-        editTracker.Dispatch(OpenRequest.View(@"C:\配置\Item.xlsx"), CreateEdit);
-        editTracker.Dispatch(OpenRequest.Edit(@"C:\配置\Item.xlsx"), CreateEdit);
-        Check("同一个表的「用副本编辑」落在原窗口上",
-            editCreated.Count == 1
-            && editCreated[0].Calls.Count == 2
-            && editCreated[0].Calls[1].StartsWith("edit", StringComparison.Ordinal),
-            string.Join(" / ", editCreated[0].Calls));
     }
 
     // ---------------- 管道转交（端到端） ----------------
@@ -254,7 +230,7 @@ internal static class DedupSelfTest
         // 一条连接收完就应该回到监听状态：第二条请求也要能进来
         got.Reset();
         received = null;
-        var second = OpenRequest.Edit(@"C:\配置\Level.xlsx");
+        var second = OpenRequest.View(@"C:\配置\Level.xlsx");
         Check("第二条请求也能交过去（监听没有停在第一条上）",
             client.TryHandoff(second, attempts: 20, connectMs: 200));
 
@@ -265,7 +241,7 @@ internal static class DedupSelfTest
         }
 
         Check("第二条请求的类型和路径都对",
-            received is not null && received.Kind == OpenKind.Edit && received.Path == second.Path,
+            received is not null && received.Kind == OpenKind.View && received.Path == second.Path,
             received?.Path);
 
         using var lonely = new SingleInstance(
@@ -294,12 +270,6 @@ internal static class DedupSelfTest
         {
             DocumentKey = path;
             _calls.Add("open " + Path.GetFileName(path));
-        }
-
-        public void StartEdit(string path)
-        {
-            DocumentKey = path;
-            _calls.Add("edit " + Path.GetFileName(path));
         }
 
         public void BringToFront() => BringToFrontCount++;

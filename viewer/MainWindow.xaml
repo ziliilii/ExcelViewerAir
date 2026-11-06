@@ -35,7 +35,6 @@
                         <Separator />
                         <MenuItem Header="复制当前单元格(_C)" InputGestureText="Ctrl+C" Click="OnCopyCellClick" />
                         <Separator />
-                        <MenuItem Header="用副本编辑（不锁原文件）(_E)" Click="OnEditCopyClick" />
                         <MenuItem Header="与原文件比对改动(_D)..." Click="OnDiffWithClick" />
                         <Separator />
                         <MenuItem Header="退出(_X)" InputGestureText="Alt+F4" Click="OnExitClick" />
@@ -142,9 +141,7 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
                     <Button Grid.Column="0"
@@ -157,13 +154,8 @@
                             Content="重新加载"
                             Click="OnReloadClick"
                             ToolTip="F5：文件被重新导出后刷新" />
-                    <Button Grid.Column="2"
-                            Style="{StaticResource ToolButton}"
-                            Content="用副本编辑"
-                            Click="OnEditCopyClick"
-                            ToolTip="复制一份到工作区用 Excel 打开，原文件不会被锁；关闭 Excel 后自动比对改动" />
 
-                    <StackPanel Grid.Column="3"
+                    <StackPanel Grid.Column="2"
                                 Orientation="Horizontal"
                                 HorizontalAlignment="Right"
                                 VerticalAlignment="Center">

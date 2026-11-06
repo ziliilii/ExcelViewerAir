@@ -7,7 +7,7 @@
 
 * 双击 `ExcelViewer.cmd`，或把 xlsx / csv 拖到它上面
 * 跑 `viewer\publish\ExcelViewer.exe "某个表.xlsx"`
-* 导入 `注册双击打开.reg` 后，右键 xlsx 会出现「用查看器打开（只读）」和「用副本编辑」
+* 导入 `注册双击打开.reg` 后，右键 xlsx 会出现「用查看器打开（只读）」
 
 ---
 
@@ -21,8 +21,6 @@
 * **不同的表** → 还是各开一个窗口，一表一窗。
 * **不带文件空跑**（双击 exe、或先开启动器再拖文件）→ 定位到最近用过的那个窗口，不再叠一个空窗口；
   启动时就已经有的空窗口会被直接用来显示接下来打开的表。
-* **「用副本编辑」点到已经打开的表** → 在同一个窗口里起编辑流程，不会再复制出第二份副本；
-  一次编辑还没结束（Excel 还开着）时重复点，只是把窗口叫到前面。
 * **`--diff` / `--diff-svn` 与自检探针不参与**：改动比对是一次性的比对进程 ——
   svn 和 TortoiseSVN 会等外部 diff 程序退出，转手给常驻进程会让它们以为比对瞬间就结束了。
 * 窗口都活在主持进程里：**关掉最后一个窗口才会退出查看器**。
@@ -32,26 +30,7 @@
 
 ---
 
-## 编辑流程：不锁原文件
-
-配表要改的时候，**不要**让查看器和 Excel 去抢同一个文件。这里的做法是：
-
-```
-原文件 ──只读复制一次──▶ 工作区副本 ──Excel 打开──▶ 你编辑 ──保存关闭──▶ 自动弹出改动比对
-   ▲                                                                        │
-   └──────────────── 只有你点「写回原文件」并二次确认，才会被覆盖 ◀──────────┘
-```
-
-具体保证：
-
-* **原文件全程只被读一次**，不会被 Excel 锁定 —— 实测在 Excel 开着副本时，
-  原文件仍能以独占模式打开（`FileShare.None`）。
-* 工作区在 `%LOCALAPPDATA%\ExcelViewer\sessions\<时间戳>\`，不在系统 TEMP 里，
-  不会被系统清理掉导致改动丢失；可用环境变量 `EXCELVIEWER_WORKSPACE` 改位置。
-* Excel 保存是「写临时文件再替换」，所以比对**等编辑器进程退出 + 文件大小/时间戳稳定**之后才做，
-  不会读到半个文件。
-* 写回前会自动在 `%LOCALAPPDATA%\ExcelViewer\backup\` 留一份带时间戳的备份。
-* 不喜欢写回就用「另存为…」，全程不碰原文件。
+## 改动比对
 
 改动比对摊成一张清单表（类型 / 行号 / 列 / 原值 / 新值），可以直接搜索、复制：
 
@@ -111,16 +90,9 @@ svn 传进来的旧版本文件是 `.svn\pristine\XX\<sha1>.svn-base` —— **�
 > 冲突合并（`Merge`）这条线还没接：Excel 没法自动合并，硬做只会产生坏文件。
 > 目前 `MergeTools` 里没有 `.xlsx`，走的是全局 Merge，对 Excel 是错的——要处理冲突得人工挑。
 
-### 进入编辑流程的三种方式
+### 在查看器里比对两份表
 
-| 方式 | 操作 |
-| --- | --- |
-| 右键菜单 | 导入 `注册双击打开.reg` 后，xlsx 右键 →「用副本编辑（不锁原文件）」 |
-| 查看器内 | 打开文件后点工具栏「用副本编辑」，或菜单 文件 → 用副本编辑 |
-| 命令行 | `ExcelViewer.exe --edit "某个表.xlsx"` |
-
-改完想手动比对：菜单 文件 →「与原文件比对改动…」，或
-`ExcelViewer.exe --diff "原文件" "改过的文件"`。
+菜单 文件 →「与原文件比对改动…」，或 `ExcelViewer.exe --diff "原文件" "改过的文件"`。
 
 ## 注册双击打开
 
@@ -140,12 +112,12 @@ Windows 10/11 的默认打开方式存在 `UserChoice` 键里，**带系统哈�
 
 * 注册 ProgId `ExcelViewer.Sheet`，让它出现在「打开方式」列表里
 * 给 `.xlsx / .xlsm / .xlsb / .csv` 的 `OpenWithProgids` 加上它（**不改默认值**）
-* 给 `.xlsx` 右键菜单加两项：只读打开、用副本编辑
+* 给 `.xlsx` 右键菜单加一项：只读打开
 
 > 早先那套「转 CSV 查看」（`xlsx2csv.py` / `convert_open.vbs` / `转换CSV.bat` /
 > `装右键菜单.reg` / `设双击打开.reg` / `恢复Excel双击.reg`）已经全部移除，
 > 注册表里的 `excel2csv` ProgId、`.xlsx` 默认值和那条右键项也一并清掉了。
-> 现在 `.xlsx` 双击走系统默认（本机是 Excel），要只读看就用右键那两项或 `ExcelViewer.cmd`。
+> 现在 `.xlsx` 双击走系统默认（本机是 Excel），要只读看就用右键那一项或 `ExcelViewer.cmd`。
 
 **注意**：`注册双击打开.reg` 里的路径是按当前安装位置写死的（共 5 处）。
 如果之后移动了工程目录，把里面的
@@ -153,7 +125,7 @@ Windows 10/11 的默认打开方式存在 `UserChoice` 键里，**带系统哈�
 整体替换成新路径即可。
 
 卸载：删掉 `HKCU\Software\Classes\ExcelViewer.Sheet`、
-`HKCU\Software\Classes\.xlsx\shell\excelviewer`、`...\excelvieweredit`，
+`HKCU\Software\Classes\.xlsx\shell\excelviewer`，
 以及各扩展名 `OpenWithProgids` 下的 `ExcelViewer.Sheet` 值。
 
 ---
@@ -230,7 +202,6 @@ WPS/Excel 打开配表慢，主要慢在「一次性把整个工作簿全部解�
 ```
 excel2csv/
 ├─ ExcelViewer.cmd                  便捷启动器（可拖文件到它上面）
-├─ ExcelViewerEdit.vbs              「用副本编辑」入口（右键菜单调用它）
 ├─ 注册双击打开.reg                 注册 ProgId / 打开方式 / 右键菜单
 ├─ 注册SVN差异对比.reg              让 TortoiseSVN 用查看器比对 xlsx（--diff-svn）
 ├─ 设为默认打开方式.cmd             注册 + 跳到系统设置页设默认
@@ -250,8 +221,8 @@ excel2csv/
 │  ├─ Search/                       全表搜索
 │  ├─ DiffView.cs                   改动比对视图
 │  ├─ SvnDiffInput.cs               --diff-svn：认 SVN 传来的参数 + 按内容补扩展名
-│  ├─ EditSession.cs                编辑器查找、无界面比对输出
-│  └─ TempWorkspace.cs              工作区 / 副本 / 备份目录 / svn 临时副本
+│  ├─ DiffJsonOutput.cs             --diff-json：无界面比对输出
+│  └─ TempWorkspace.cs              备份目录 / svn 临时副本
 ├─ bench/                           解析引擎基准与数据核对（复用 viewer 的加载器）
 └─ tools/
    ├─ launch.ps1                    启动器逻辑（中文提示放这里）
@@ -346,9 +317,6 @@ pwsh -File tools\dedup-smoke.ps1
 # 改动比对：无界面输出 JSON（退出码 1 = 有改动）与改动清单
 & $exe --diff-json 原.xlsx 新.xlsx --out=diff.json
 & $exe --diff-png  原.xlsx 新.xlsx --out=清单.csv --png=预览.png
-
-# 走一遍完整编辑流程（复制副本 + 打开 Excel + 关闭后自动比对）
-& $exe --edit test\Item.xlsx
 ```
 
 造一份「改过几处」的测试数据：
@@ -380,8 +348,6 @@ python tools\make_diff_fixture.py test\Item.xlsx $env:TEMP\edited\Item_edited.xl
   单元格文字画到行号栏左边去（用 `--layout --png` 的像素断言可以立刻发现）。
 * **`UserChoice` 改不了**：想静默把程序设成默认打开方式是不可能的，别在这上面浪费时间，
   直接引导用户去系统设置页确认。
-* **不要在编辑器还开着时就比对文件**：Excel 保存是「写临时文件再替换」，
-  必须等进程退出 + 文件稳定，否则会读到半个文件。
 * **叠在主表格上面的第二张表，默认必须 `Visibility.Collapsed`**：改动比对用的那张
   自绘表格（`DiffView._grid`）是 `GridHost.Children.Add` 上去的第二层，Z 序在主表格之后。
   它构造时如果是默认的 `Visible`，就会用一张空白表把正常查看的表格整个盖住，
