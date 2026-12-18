@@ -3,7 +3,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
-using System.Windows.Media;
 using ExcelViewer.Model;
 
 namespace ExcelViewer;
@@ -79,9 +78,7 @@ internal sealed class DiffView
         _bannerText.Text = report.HasChanges
             ? $"发现改动：{report.Summary}"
             : "两个文件内容一致，没有发现改动。";
-        _bannerText.Foreground = report.HasChanges
-            ? new SolidColorBrush(Color.FromRgb(0xB4, 0x5A, 0x00))
-            : new SolidColorBrush(Color.FromRgb(0x2E, 0x7D, 0x32));
+        _bannerText.SetResourceReference(TextBlock.ForegroundProperty, report.HasChanges ? "WarningBrush" : "SuccessBrush");
 
         var lines = new List<string>
         {

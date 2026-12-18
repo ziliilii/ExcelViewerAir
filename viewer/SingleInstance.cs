@@ -50,65 +50,24 @@ internal static class FileKey
     }
 }
 
-/// <summary>一次「打开」请求的种类。</summary>
-internal enum OpenKind
+/// <summary>一次转交所有文件，先在启动进程中展开相对路径。空列表表示只激活窗口。</summary>
+internal sealed record OpenRequest(string[] Paths)
 {
-    /// <summary>没带文件（双击/命令行空跑）：定位到最近用过的窗口。</summary>
-    None,
-
-    /// <summary>只读查看。</summary>
-    View,
-}
-
-/// <summary>
-/// 一次「打开」请求。既用于启动时决定开什么窗口，也是进程之间转交的内容。
-/// 路径在构造时就按 <see cref="FileKey"/> 归一：转交给别的进程后，那边的工作目录未必和这里一样，
-/// 传过去必须是完整路径，否则两边算出来的键对不上，去重也就失效了。
-/// </summary>
-internal sealed class OpenRequest
-{
-    private OpenRequest(OpenKind kind, string path)
-    {
-        Kind = kind;
-        Path = path;
-    }
-
-    public OpenKind Kind { get; }
-
-    /// <summary>要打开的文件（完整路径）；<see cref="OpenKind.None"/> 时是空串。</summary>
-    public string Path { get; }
-
-    /// <summary>空请求：只定位窗口，不打开任何东西。</summary>
-    public static OpenRequest None { get; } = new(OpenKind.None, string.Empty);
-
-    public static OpenRequest View(string path) => new(OpenKind.View, FileKey.Of(path));
-
-    /// <summary>
-    /// 从命令行认出「这次要打开哪个表」。
-    ///
-    /// 返回 null 表示这次启动不参与去重：自检 / 探针 / 改动比对都各开各的进程。
-    /// 其中 <c>--diff-svn</c> 尤其不能转交 —— svn 和 TortoiseSVN 会等外部 diff 程序退出，
-    /// 转手给一个常驻进程会让它们以为比对瞬间就结束了。
-    /// </summary>
     public static OpenRequest? FromCommandLine(string[] args)
     {
+        // 自检、探针和 SVN 比对必须在自己的进程里运行。
         if (args.Any(a => a.StartsWith('-')))
         {
             return null;
         }
 
-        var file = args.FirstOrDefault(a => a.Length > 0);
-        return file is null ? None : View(file);
+        return new OpenRequest(args.Where(a => !string.IsNullOrWhiteSpace(a)).Select(FileKey.Of).ToArray());
     }
 
-    /// <summary>编码成一行文本。路径走 base64，省得为制表符/换行做转义。</summary>
-    public string Encode() => Kind switch
-    {
-        OpenKind.None => "none",
-        _ => "view\t" + Base64(Path),
-    };
+    // 沿用单文件的行协议，每个路径独立编码。
+    public string Encode() => Paths.Length == 0 ? "none"
+        : "view\t" + string.Join('\t', Paths.Select(path => Convert.ToBase64String(Encoding.UTF8.GetBytes(path))));
 
-    /// <summary>解一行文本；认不出来就返回 null（管道另一头是别的版本/半截数据时不要崩）。</summary>
     public static OpenRequest? Decode(string? line)
     {
         if (string.IsNullOrWhiteSpace(line))
@@ -116,34 +75,26 @@ internal sealed class OpenRequest
             return null;
         }
 
-        var parts = line.Split('\t');
-        var kind = parts[0].Trim();
-        if (kind.Equals("none", StringComparison.OrdinalIgnoreCase))
+        if (line.Equals("none", StringComparison.OrdinalIgnoreCase))
         {
-            return None;
+            return new OpenRequest([]);
         }
 
-        if (parts.Length < 2)
+        if (!line.StartsWith("view\t", StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }
 
-        string path;
         try
         {
-            path = Encoding.UTF8.GetString(Convert.FromBase64String(parts[1]));
+            var paths = line[5..].Split('\t').Select(part => Encoding.UTF8.GetString(Convert.FromBase64String(part))).ToArray();
+            return paths.Any(string.IsNullOrWhiteSpace) ? null : new OpenRequest(paths);
         }
         catch (FormatException)
         {
             return null;
         }
-
-        return kind.Equals("view", StringComparison.OrdinalIgnoreCase)
-            ? new OpenRequest(OpenKind.View, FileKey.Of(path))
-            : null;
     }
-
-    private static string Base64(string text) => Convert.ToBase64String(Encoding.UTF8.GetBytes(text));
 }
 
 /// <summary>
@@ -152,7 +103,7 @@ internal sealed class OpenRequest
 /// 做法是一个命名互斥体加一条命名管道：
 ///   * 第一个启动的进程抢到互斥体，成为「主持进程」，开一条管道开始接活；
 ///   * 后来启动的进程抢不到互斥体，就把「要打开哪个文件」写成一行交给主持进程，然后自己退出。
-/// 于是窗口都活在主持进程里：同一个文件再次打开时只做「提到前台」，不同文件才新开窗口。
+/// 主持进程在同一窗口里打开或选中对应的文件标签。
 ///
 /// 三个必须守住的点：
 ///   1. 抢不到主持权又连不上通道（对方正在退出/卡住）时必须能自己开窗，不能什么都不弹；

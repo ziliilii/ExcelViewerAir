@@ -13,7 +13,7 @@ namespace ExcelViewer;
 /// 性能和自检体系（--probe / --layout / --png-window）都不受影响。
 ///
 /// 三个必须守住的点：
-///   1. 系统版本不够（&lt; Win11 22000）直接返回，不要留下半套状态；
+///   1. Win10 只尝试设置标题栏颜色，圆角和背景材质仅用于 Win11；
 ///   2. 用户把「透明效果」关掉时不能挂 Mica —— 否则窗口底色让出去以后
 ///      拿不到材质，会得到一块黑窗口（这个失败模式比"没有云母"难看得多）；
 ///   3. 任何一个 DWM 调用失败都只回退自己那一项，绝不抛出去影响启动。
@@ -22,6 +22,8 @@ internal static class Chrome
 {
     /// <summary>DwmSetWindowAttribute: 深色标题栏。</summary>
     private const int DwmwaUseImmersiveDarkMode = 20;
+
+    private const int WmNcActivate = 0x0086;
 
     /// <summary>DwmSetWindowAttribute: 窗口圆角偏好。</summary>
     private const int DwmwaWindowCornerPreference = 33;
@@ -54,22 +56,27 @@ internal static class Chrome
             return;
         }
 
-        // Win10 及更早：既没有圆角也没有系统背景材质，整套跳过
-        if (Environment.OSVersion.Version.Build < 22000)
-        {
-            return;
-        }
-
         var hwnd = new WindowInteropHelper(window).Handle;
         if (hwnd == IntPtr.Zero)
         {
             return;
         }
 
-        Rounded = TrySet(hwnd, DwmwaWindowCornerPreference, DwmwcpRound);
+        var captionSet = TrySet(hwnd, DwmwaUseImmersiveDarkMode, dark ? 1 : 0);
+        if (Environment.OSVersion.Version.Build < 22000)
+        {
+            // Win10 会缓存当前标题栏配色，直到非客户区的激活状态发生变化。
+            // 只切换标题栏的绘制状态再还原，不改变窗口焦点或层级。
+            if (captionSet && window.IsVisible)
+            {
+                var active = window.IsActive;
+                SendMessageW(hwnd, WmNcActivate, active ? 0 : 1, 0);
+                SendMessageW(hwnd, WmNcActivate, active ? 1 : 0, 0);
+            }
+            return;
+        }
 
-        // 深色标题栏跟随应用主题（浅色主题下这个调用是无害的）
-        TrySet(hwnd, DwmwaUseImmersiveDarkMode, dark ? 1 : 0);
+        Rounded = TrySet(hwnd, DwmwaWindowCornerPreference, DwmwcpRound);
 
         // 只有「Win11 22H2+ 且系统透明效果开着」才挂云母，否则让出底色的那一刻就会露黑
         if (MicaEnabled && Environment.OSVersion.Version.Build >= 22621 && TransparencyEnabled())
@@ -142,6 +149,9 @@ internal static class Chrome
             return false;
         }
     }
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern IntPtr SendMessageW(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam);
 
     [DllImport("dwmapi.dll", PreserveSig = true)]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);

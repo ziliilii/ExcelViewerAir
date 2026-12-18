@@ -1,10 +1,10 @@
-# dedup-smoke.ps1 - 真机验证「同一个表只开一个窗口」
+# dedup-smoke.ps1 - 真机验证「多文件共用一个窗口」
 #
 # 真的开窗口跑一遍（不是离屏）：
 #   1) 打开 A            → 1 个进程 1 个窗口
 #   2) 再打开 A          → 还是 1 个进程 1 个窗口，第二次启动的进程自己退出，A 的窗口被提到前台
-#   3) 打开 B            → 还是 1 个进程，多一个窗口
-#   4) 再打开 A          → 窗口数不变，前台切回 A 的窗口
+#   3) 打开 B            → 还是 1 个进程，1 个窗口，选中 B
+#   4) 再打开 A          → 窗口数不变，选中 A 标签
 #
 # 用法（默认验 viewer\publish 里的 exe）：
 #   pwsh -File tools\dedup-smoke.ps1
@@ -199,8 +199,11 @@ else {
 # ---- 3) 打开另一个表 ----
 Write-Host '3) 打开另一个表'
 $third = Start-Viewer $FileB
-$windows = Wait-Windows $hostId 2
-Check '同一个进程里多开了一个窗口' ($windows.Count -eq 2) "实际 $($windows.Count) 个"
+$null = $third.WaitForExit(5000)
+Start-Sleep -Milliseconds 800
+$windows = [ExcelViewerSmokeWin]::WindowsOf($hostId)
+Check '仍然只有一个窗口' ($windows.Count -eq 1) "实际 $($windows.Count) 个"
+Check '切到第二个文件标签' ($windows.Count -eq 1 -and [ExcelViewerSmokeWin]::TitleOf($windows[0]).Contains([IO.Path]::GetFileName($FileB)))
 Check '第二个表没有再起一个进程' (@(Get-HostProcess).Count -eq 1)
 
 # ---- 4) 再打开第一个表 ----
@@ -208,7 +211,7 @@ Write-Host '4) 再打开第一个表'
 $fourth = Start-Viewer $FileA
 Start-Sleep -Milliseconds 1500
 $windows = [ExcelViewerSmokeWin]::WindowsOf($hostId)
-Check '窗口数不变（定位到已有窗口）' ($windows.Count -eq 2) "实际 $($windows.Count) 个"
+Check '窗口数不变（定位到已有标签）' ($windows.Count -eq 1) "实际 $($windows.Count) 个"
 
 if ([ExcelViewerSmokeWin]::ForegroundProcessId -eq $hostId) {
     Check '前台窗口还在这个进程里' $true
@@ -220,9 +223,9 @@ else {
 # ---- 5) 最小化以后再打开同一个表：要还原并提到前台 ----
 Write-Host '5) 把第一个表的窗口最小化，再打开同一个表'
 $itemWindows = @([ExcelViewerSmokeWin]::WindowsOf($hostId) |
-    Where-Object { [ExcelViewerSmokeWin]::TitleOf($_) -like '*Item.xlsx*' })
+    Where-Object { [ExcelViewerSmokeWin]::TitleOf($_).Contains([IO.Path]::GetFileName($FileA)) })
 if ($itemWindows.Count -eq 0) {
-    Check '找得到第一个表的窗口' $false '窗口标题里没有 Item.xlsx'
+    Check '找得到第一个表的窗口' $false '窗口标题里没有第一个文件名'
 }
 else {
     $itemWindow = [IntPtr]$itemWindows[0]
@@ -240,11 +243,11 @@ else {
 }
 
 # ---- 6) 同一个表换个写法（.. 绕一圈）：仍然算同一个窗口 ----
-Write-Host '6) 用 test\..\test\Item.xlsx 这种写法再打开一次'
-$indirect = [System.IO.Path]::Combine($root, 'test', '..', 'test', 'Item.xlsx')
+Write-Host '6) 换一种路径写法再打开一次'
+$indirect = [System.IO.Path]::Combine([IO.Path]::GetDirectoryName($FileA), '.', [IO.Path]::GetFileName($FileA))
 $null = Start-Viewer $indirect
 Start-Sleep -Milliseconds 1500
-Check '另一种路径写法没有多开窗口' (([ExcelViewerSmokeWin]::WindowsOf($hostId)).Count -eq 2) `
+Check '另一种路径写法没有多开窗口' (([ExcelViewerSmokeWin]::WindowsOf($hostId)).Count -eq 1) `
     "实际 $(([ExcelViewerSmokeWin]::WindowsOf($hostId)).Count) 个"
 
 # ---- 7) 不带文件空跑：定位到已有窗口，不新开空窗口 ----
@@ -253,24 +256,17 @@ $bare = Start-BareViewer
 Start-Sleep -Milliseconds 1500
 $bare.Refresh()
 Check '空跑的那个进程把自己退掉了' $bare.HasExited '仍然在跑'
-Check '没有多出空窗口' (([ExcelViewerSmokeWin]::WindowsOf($hostId)).Count -eq 2) `
+Check '没有多出空窗口' (([ExcelViewerSmokeWin]::WindowsOf($hostId)).Count -eq 1) `
     "实际 $(([ExcelViewerSmokeWin]::WindowsOf($hostId)).Count) 个"
 
-# ---- 8) 关掉一扇窗口：查看器不能整个退出（ShutdownMode 必须按"最后一扇窗口"算） ----
-Write-Host '8) 关掉其中一扇窗口'
-$closeTarget = @([ExcelViewerSmokeWin]::WindowsOf($hostId) |
-    Where-Object { [ExcelViewerSmokeWin]::TitleOf($_) -like '*Item.xlsx*' })
-if ($closeTarget.Count -eq 0) {
-    Check '找得到要关掉的那扇窗口' $false '窗口标题里没有 Item.xlsx'
-}
-else {
-    [ExcelViewerSmokeWin]::CloseWindow([IntPtr]$closeTarget[0])
-    Start-Sleep -Milliseconds 900
-
-    $hostProcess = Get-Process -Id $hostId -ErrorAction SilentlyContinue
-    Check '关掉一扇窗口后查看器进程还在' ($null -ne $hostProcess) '进程跟着退掉了'
-    $left = @([ExcelViewerSmokeWin]::WindowsOf($hostId))
-    Check '另一扇窗口没有被一起关掉' ($left.Count -eq 1) "剩 $($left.Count) 扇"
+# ---- 8) 关闭主窗口后进程退出 ----
+Write-Host '8) 关闭主窗口'
+$windows = [ExcelViewerSmokeWin]::WindowsOf($hostId)
+if ($windows.Count -eq 1) {
+    [ExcelViewerSmokeWin]::CloseWindow($windows[0])
+    Check '关闭主窗口后查看器退出' ($first.WaitForExit(5000))
+} else {
+    Check '窗口数仍为 1' $false
 }
 
 # ---- 清理：只关掉本次启动的进程 ----

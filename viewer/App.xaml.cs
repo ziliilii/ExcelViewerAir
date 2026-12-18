@@ -9,14 +9,13 @@ namespace ExcelViewer;
 
 public partial class App : Application
 {
-    private readonly ViewerWindows _windows = new();
     private SingleInstance? _singleInstance;
 
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
 
-        // 自检 / 探针 / 无界面比对：不建主窗口、也不参与单实例，跑完就退出
+        // 自检 / 探针 / 无界面比对：不参与单实例，跑完就退出
         if (TryRunOneShot(e.Args, out var oneShotExitCode))
         {
             Shutdown(oneShotExitCode);
@@ -60,13 +59,20 @@ public partial class App : Application
             hosting = _singleInstance.TryBecomeHost();
         }
 
+        var window = new MainWindow();
+        void HandleOpenRequest(OpenRequest incoming)
+        {
+            WindowFocus.BringToFront(window);
+            window.OpenFiles(incoming.Paths);
+        }
+
         if (hosting)
         {
             _singleInstance.StartHosting(HandleOpenRequest);
         }
 
         // 抢不到主持权又连不上通道（对方卡住了）时也走到这里：就地开窗口，至少能用
-        _windows.Dispatch(request, CreateWindow);
+        HandleOpenRequest(request);
     }
 
     protected override void OnExit(ExitEventArgs e)
@@ -76,23 +82,6 @@ public partial class App : Application
         base.OnExit(e);
     }
 
-    /// <summary>建一扇查看器窗口。登记进 <see cref="_windows"/> 由 <see cref="ViewerWindows"/> 统一做。</summary>
-    private MainWindow CreateWindow()
-    {
-        var window = new MainWindow();
-        if (MainWindow is null)
-        {
-            MainWindow = window;
-        }
-
-        window.Closed += (_, _) => _windows.Remove(window);
-        window.Show();
-        return window;
-    }
-
-    /// <summary>另一个进程把「要看哪个表」交过来的地方（已经在 UI 线程上）。</summary>
-    private void HandleOpenRequest(OpenRequest request) => _windows.Dispatch(request, CreateWindow);
-
     /// <summary>
     /// <c>--diff 原文件 新文件</c> / <c>--diff-svn …</c>：改动比对视图。
     ///
@@ -101,7 +90,8 @@ public partial class App : Application
     /// </summary>
     private void ShowDiffInvocation(string[] args)
     {
-        var window = CreateWindow();
+        var window = new MainWindow();
+        window.Show();
 
         // --diff-svn：SVN 的外部 diff 入口（TortoiseSVN 与 svn --diff-cmd 都走这里）
         if (args.Any(a => a.Equals("--diff-svn", StringComparison.OrdinalIgnoreCase)))
@@ -156,12 +146,12 @@ public partial class App : Application
         var files = args.Where(a => !a.StartsWith('-')).ToArray();
         if (files.Length > 0)
         {
-            window.OpenFileAsync(files[0]);
+            window.OpenFiles(files);
         }
     }
 
     /// <summary>
-    /// 自检 / 探针 / 无界面比对这些命令行入口：不建主窗口、不参与单实例，返回的就是进程退出码。
+    /// 自检 / 探针 / 无界面比对这些命令行入口：不参与单实例，返回的就是进程退出码。
     /// 返回 false 表示这次是一次正常的界面启动。
     /// </summary>
     private static bool TryRunOneShot(string[] args, out int exitCode)
@@ -346,7 +336,8 @@ internal static class MainProbe
         Console.WriteLine($"窗口已显示: ActualWidth={window.ActualWidth} ActualHeight={window.ActualHeight}");
         Console.WriteLine($"外壳外观: 圆角={Chrome.Rounded} 云母={Chrome.MicaApplied} (系统 build {Environment.OSVersion.Version.Build})");
 
-        window.OpenFileAsync(path);
+        var compare = args.Any(a => a is "--diff" or "--diff-svn");
+        window.OpenFiles(compare ? [path] : args.Where(a => !a.StartsWith('-') && File.Exists(a)));
 
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
         var ready = false;
@@ -364,6 +355,8 @@ internal static class MainProbe
         var grid = window.Grid;
         var model = grid.Model;
         Console.WriteLine($"加载完成: {ready}");
+        var choice = window.MenuThemeSystem.IsChecked ? "System" : window.MenuThemeDark.IsChecked ? "Dark" : "Light";
+        Console.WriteLine($"主题 = {choice}，界面底色 = {window.FindResource("ChromeBrush")}");
         Console.WriteLine($"窗口标题               = {window.Title}");
         Console.WriteLine($"MainWindow._sheet      = {Describe(Field(window, "_sheet"))}");
         Console.WriteLine($"ExcelGrid.Model.Sheet  = {Describe(model.Sheet)}");
@@ -449,12 +442,13 @@ internal static class MainProbe
         }
 
         Pump(400);
+        Console.WriteLine($"批注单元格数量 = {grid.Sheet?.CommentCount}，当前批注 = {window.CommentTextBox.Text}");
 
         var pngWindow = args.FirstOrDefault(a => a.StartsWith("--png-window=", StringComparison.OrdinalIgnoreCase))?[13..];
         if (!string.IsNullOrEmpty(pngWindow))
         {
             // 挂上云母时根底色是透明的；离屏渲染要还原成"实际看到的样子"，先补回不透明底
-            window.UseSolidBaseForCapture();
+            window.RestoreSolidBase();
             Pump(60);
 
             var root = (System.Windows.FrameworkElement)window.Content;

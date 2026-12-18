@@ -1,15 +1,14 @@
 using System.IO;
 using System.Text;
+using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Threading;
 
 namespace ExcelViewer;
 
 /// <summary>
-/// 「同一个表只开一个窗口」的自检：路径归一、命令行解析、请求编码、进程间转交、窗口落点策略。
+/// 单窗口多文件自检：路径、请求转交、实际标签切换与自动刷新。
 /// 用法: ExcelViewer.exe --dedup-selftest
-///
-/// 这里用的都是真代码路径（真的建互斥体、真的开命名管道、真的走一遍编码解码），
-/// 只有"窗口"换成了假窗口 —— 去重规则不依赖 WPF，正是为了能这样单独验。
 /// </summary>
 internal static class DedupSelfTest
 {
@@ -22,8 +21,8 @@ internal static class DedupSelfTest
         CaseFileKey();
         CaseParse();
         CaseWire();
-        CaseDispatch();
         CasePipe();
+        CaseTabs();
 
         Console.WriteLine(_failures == 0 ? "DEDUP SELFTEST OK" : $"DEDUP SELFTEST FAILED: {_failures} 项不通过");
         return _failures == 0 ? 0 : 1;
@@ -64,13 +63,8 @@ internal static class DedupSelfTest
         Console.WriteLine("命令行解析：");
 
         var view = OpenRequest.FromCommandLine(new[] { @"test\Item.xlsx" });
-        Check("单个文件 → 查看请求", view is { Kind: OpenKind.View });
-        Check("请求里带的是完整路径",
-            view is not null && view.Path == FileKey.Of(Path.Combine(Environment.CurrentDirectory, @"test\Item.xlsx")),
-            view?.Path);
-
-        Check("没有参数 → 只定位窗口",
-            OpenRequest.FromCommandLine(Array.Empty<string>()) is { Kind: OpenKind.None });
+        Check("单个文件 → 完整路径", view?.Paths.Single() == FileKey.Of(@"test\Item.xlsx"));
+        Check("没有参数 → 只定位窗口", OpenRequest.FromCommandLine([]) is { Paths.Length: 0 });
 
         Check("--diff 不参与去重",
             OpenRequest.FromCommandLine(new[] { "--diff", @"test\Item.xlsx", @"test\Level.xlsx" }) is null);
@@ -81,25 +75,18 @@ internal static class DedupSelfTest
         Check("--selftest 不参与去重",
             OpenRequest.FromCommandLine(new[] { "--selftest", @"test\Item.xlsx" }) is null);
 
-        Check("带空格的中文路径不被拆开",
-            OpenRequest.FromCommandLine(new[] { @"D:\配表\Item 列表.xlsx" }) is { Kind: OpenKind.View, Path: var spaced }
-            && spaced == FileKey.Of(@"D:\配表\Item 列表.xlsx"));
+        var files = new[] { @"D:\配表\Item 列表.xlsx", @"test\Level.xlsx" };
+        var request = OpenRequest.FromCommandLine(files);
+        Check("多个文件按顺序展开为完整路径", request != null && request.Paths.SequenceEqual(files.Select(FileKey.Of)));
     }
-
-    // ---------------- 请求编码 ----------------
 
     private static void CaseWire()
     {
         Console.WriteLine("请求编码：");
-
-        const string tricky = @"D:\配表\Item 列表 (1).xlsx";
-        var decoded = OpenRequest.Decode(OpenRequest.View(tricky).Encode());
-        Check("查看请求能原样解回来",
-            decoded is { Kind: OpenKind.View } && decoded.Path == FileKey.Of(tricky),
-            decoded?.Path);
-
-        Check("空请求能往返",
-            OpenRequest.Decode(OpenRequest.None.Encode()) is { Kind: OpenKind.None });
+        var files = new[] { @"D:\配表\Item 列表 (1).xlsx", @"D:\配表\Level.xlsx" };
+        var decoded = OpenRequest.Decode(new OpenRequest(files).Encode());
+        Check("批量查看请求能原样解回来", decoded != null && decoded.Paths.SequenceEqual(files));
+        Check("空请求能往返", OpenRequest.Decode(new OpenRequest([]).Encode()) is { Paths.Length: 0 });
 
         Check("坏数据解出来是 null（不抛异常）",
             OpenRequest.Decode("view\t这不是 base64") is null
@@ -108,76 +95,105 @@ internal static class DedupSelfTest
             && OpenRequest.Decode("what\t" + Convert.ToBase64String(Encoding.UTF8.GetBytes("x"))) is null);
     }
 
-    // ---------------- 窗口落点 ----------------
-
-    private static void CaseDispatch()
+    private static void CaseTabs()
     {
-        Console.WriteLine("窗口落点：");
-
-        var tracker = new ViewerWindows();
-        var created = new List<FakeWindow>();
-        FakeWindow Create()
+        var dir = Directory.CreateTempSubdirectory("ExcelViewer-tabs-");
+        var workspace = Environment.GetEnvironmentVariable("EXCELVIEWER_WORKSPACE");
+        Environment.SetEnvironmentVariable("EXCELVIEWER_WORKSPACE", dir.FullName);
+        var window = new MainWindow { Left = -4000, Top = -4000, ShowInTaskbar = false, ShowActivated = false };
+        try
         {
-            var window = new FakeWindow();
-            created.Add(window);
-            return window;
+            var a = Path.Combine(dir.FullName, "表 A.csv");
+            var b = Path.Combine(dir.FullName, "表 B.csv");
+            File.WriteAllText(a, "id,name\n1,alpha\n2,beta\n");
+            File.WriteAllText(b, "id,name\n1,other\n");
+            window.Show();
+            window.OpenFiles([a, b, a.ToUpperInvariant()]);
+            var tabs = window.FileTabs;
+            Check("批量打开及重复路径只保留两个标签", tabs.Items.Count == 2 && tabs.SelectedIndex == 0);
+            var first = (WorkbookTab)tabs.Items[0];
+            var second = (WorkbookTab)tabs.Items[1];
+            Check("两张表加载完成", Until(() => first.Sheet != null && second.Sheet != null));
+            window.SearchBox.Text = "alpha";
+            Check("当前文件搜索命中", Until(() => window.Grid.Search.HasHits));
+            window.Grid.GoToCell(2, 1);
+            CaseTheme(window, dir.FullName);
+            var original = window.Grid.Sheet;
+            window.OpenFiles([b]);
+            Check("切到第二个文件，清空前一张表的搜索", window.Grid.Sheet == second.Sheet && window.SearchBox.Text == "");
+
+            window.AutoRefresh.IsChecked = false;
+            File.WriteAllText(b, "id,name\n1,updated\n");
+            Pump(2300);
+            Check("关闭自动刷新后保持原内容", window.Grid.Sheet?.Get(1, 1) == "other");
+            window.AutoRefresh.IsChecked = true;
+            window.OpenFiles([a]);
+            Check("重复打开选中已有标签并恢复位置和查询",
+                window.Grid.Sheet == original && window.Grid.ActiveRow == 2 && window.SearchBox.Text == "alpha");
+            var temp = Path.Combine(dir.FullName, "export.tmp");
+            File.WriteAllText(temp, "id,name\n1,gamma\n2,zeta\n");
+            File.Move(temp, a, true);
+            Check("原子替换及后台标签刷新", Until(() => window.Grid.Sheet?.Get(2, 1) == "zeta"
+                && second.Sheet?.Get(1, 1) == "updated" && window.Grid.Search.Query == "alpha"));
+            Check("刷新不抢焦点且旧搜索缓存失效", tabs.SelectedIndex == 0 && window.Grid.ActiveRow == 2
+                && window.Grid.ActiveCol == 1 && !window.Grid.Search.HasHits);
+            File.Delete(a);
+            Check("文件暂时消失保留上次结果", Until(() => first.Error != null) && window.Grid.Sheet?.Get(2, 1) == "zeta");
+            File.WriteAllText(a, "new\n");
+            Check("文件恢复后自动重试并限制选区", Until(() => window.Grid.Sheet?.Get(0, 0) == "new")
+                && window.Grid.ActiveRow == 0 && window.Grid.ActiveCol == 0);
+
+            window.CloseFileMenu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Check("关闭当前文件后转到相邻标签", tabs.Items.Count == 1 && window.Grid.Sheet == second.Sheet);
+            window.CloseFileMenu.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Check("关闭最后一个标签后回到空窗口", tabs.Items.Count == 0 && window.Grid.Sheet == null);
         }
-
-        tracker.Dispatch(OpenRequest.View(@"C:\配置\Item.xlsx"), Create);
-        Check("第一次打开会开出一个窗口", created.Count == 1 && tracker.Count == 1);
-
-        tracker.Dispatch(OpenRequest.View(@"C:\配置\Item.xlsx"), Create);
-        Check("再打开同一个表不再开窗口", created.Count == 1 && tracker.Count == 1);
-        Check("再打开同一个表会把原窗口提到前台", created[0].BringToFrontCount == 2, created[0].BringToFrontCount.ToString());
-        Check("再打开同一个表不会重新加载", created[0].Calls.Count == 1, string.Join(" / ", created[0].Calls));
-
-        tracker.Dispatch(OpenRequest.View(@"c:\配置\item.XLSX"), Create);
-        Check("大小写不同的同一个表也算同一个窗口", created.Count == 1);
-
-        tracker.Dispatch(OpenRequest.View(@"C:\配置\Level.xlsx"), Create);
-        Check("换一个表会开新窗口", created.Count == 2 && tracker.Count == 2);
-        Check("最近用过的窗口是最后打开的那个", ReferenceEquals(tracker.MostRecent, created[1]));
-
-        tracker.Dispatch(OpenRequest.None, Create);
-        Check("不带文件启动会定位到最近用过的窗口，不再开空窗口",
-            created.Count == 2 && created[1].BringToFrontCount == 2);
-
-        tracker.Remove(created[0]);
-        Check("窗口关掉后不再参与去重", tracker.Count == 1);
-        tracker.Dispatch(OpenRequest.View(@"C:\配置\Item.xlsx"), Create);
-        Check("关掉的窗口不会复活，会重新开一个", created.Count == 3);
-
-        // 启动时先开了个空窗口（拖放提示），随后双击文件：应该直接用这个空窗口
-        var emptyTracker = new ViewerWindows();
-        var emptyCreated = new List<FakeWindow>();
-        FakeWindow CreateEmpty()
+        finally
         {
-            var window = new FakeWindow();
-            emptyCreated.Add(window);
-            return window;
+            Environment.SetEnvironmentVariable("EXCELVIEWER_WORKSPACE", workspace);
+            window.Close();
+            dir.Delete(recursive: true);
         }
+    }
 
-        emptyTracker.Dispatch(OpenRequest.None, CreateEmpty);
-        emptyTracker.Dispatch(OpenRequest.View(@"C:\配置\Item.xlsx"), CreateEmpty);
-        Check("启动时的空窗口会被直接用来显示文件，不再多开一个空壳",
-            emptyCreated.Count == 1 && emptyCreated[0].Calls.Count == 1,
-            string.Join(" / ", emptyCreated[0].Calls));
+    private static void CaseTheme(MainWindow window, string dir)
+    {
+        var file = Path.Combine(dir, "theme.txt");
+        var sheet = window.Grid.Sheet;
+        var row = window.Grid.ActiveRow;
+        var tabs = window.FileTabs.SelectedIndex;
+        object BackgroundBrush() => window.FindResource("ChromeBrush");
+        void Select(MenuItem item) => item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
 
-        // 正在看改动比对的窗口（DocumentKey 为空）不能当成空窗口被占用
-        var diffTracker = new ViewerWindows();
-        var diffWindow = new FakeWindow { IsShowingDiff = true };
-        diffTracker.Add(diffWindow);
-        var diffCreated = new List<FakeWindow>();
-        FakeWindow CreateDiff()
+        Check("初次使用跟随系统", window.MenuThemeSystem.IsChecked && !File.Exists(file));
+        window.ApplyTheme(systemDark: false);
+        var light = BackgroundBrush();
+        window.ApplyTheme(systemDark: true);
+        var dark = BackgroundBrush();
+        Check("系统切换时界面同步变化", !Equals(light, dark) && window.MenuThemeSystem.IsChecked);
+
+        Select(window.MenuThemeLight);
+        window.ApplyTheme(systemDark: true);
+        Check("固定浅色并保存", window.MenuThemeLight.IsChecked && !window.MenuThemeSystem.IsChecked
+            && Equals(light, BackgroundBrush()) && File.ReadAllText(file) == "Light");
+        Select(window.MenuThemeDark);
+        window.ApplyTheme(systemDark: false);
+        Check("固定深色并保存", window.MenuThemeDark.IsChecked && !window.MenuThemeLight.IsChecked
+            && !Equals(light, BackgroundBrush()) && File.ReadAllText(file) == "Dark");
+        Select(window.MenuThemeSystem);
+        Check("保存跟随系统选项", File.ReadAllText(file) == "System" && window.MenuThemeSystem.IsChecked);
+        Check("切换主题保留文件、选区和搜索", window.Grid.Sheet == sheet && window.Grid.ActiveRow == row
+            && window.FileTabs.SelectedIndex == tabs && window.Grid.Search.HasHits);
+    }
+
+    private static bool Until(Func<bool> ready)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!ready() && DateTime.UtcNow < deadline)
         {
-            var window = new FakeWindow();
-            diffCreated.Add(window);
-            return window;
+            Pump(50);
         }
-
-        diffTracker.Dispatch(OpenRequest.View(@"C:\配置\Item.xlsx"), CreateDiff);
-        Check("正在看改动比对的窗口不会被当成空窗口占用",
-            diffCreated.Count == 1 && diffWindow.Calls.Count == 0);
+        return ready();
     }
 
     // ---------------- 管道转交（端到端） ----------------
@@ -213,7 +229,7 @@ internal static class DedupSelfTest
         });
 
         using var client = new SingleInstance(mutexName, pipeName);
-        var first = OpenRequest.View(@"C:\配置\Item.xlsx");
+        var first = new OpenRequest([@"C:\配置\Item.xlsx"]);
         Check("请求能交给主持进程", client.TryHandoff(first, attempts: 20, connectMs: 200));
 
         // 主持进程把请求转到 UI 线程处理；这里泵一下消息循环，让那一步真的跑到
@@ -224,13 +240,13 @@ internal static class DedupSelfTest
         }
 
         Check("主持进程收到了请求", received is not null);
-        Check("收到的是同一个文件", received is not null && received.Kind == OpenKind.View && received.Path == first.Path,
-            received?.Path);
+        Check("收到的是同一个文件", received is not null && received.Paths.SequenceEqual(first.Paths),
+            received?.Paths.FirstOrDefault());
 
         // 一条连接收完就应该回到监听状态：第二条请求也要能进来
         got.Reset();
         received = null;
-        var second = OpenRequest.View(@"C:\配置\Level.xlsx");
+        var second = new OpenRequest([@"C:\配置\Level.xlsx", @"C:\配置\Item.xlsx"]);
         Check("第二条请求也能交过去（监听没有停在第一条上）",
             client.TryHandoff(second, attempts: 20, connectMs: 200));
 
@@ -241,8 +257,8 @@ internal static class DedupSelfTest
         }
 
         Check("第二条请求的类型和路径都对",
-            received is not null && received.Kind == OpenKind.View && received.Path == second.Path,
-            received?.Path);
+            received is not null && received.Paths.SequenceEqual(second.Paths),
+            received?.Paths.FirstOrDefault());
 
         using var lonely = new SingleInstance(
             @"Local\ExcelViewer.SelfTest." + Guid.NewGuid().ToString("N"),
@@ -252,28 +268,6 @@ internal static class DedupSelfTest
     }
 
     // ---------------- 工具 ----------------
-
-    /// <summary>假窗口：只记下"被要求做什么"，不碰 WPF。</summary>
-    private sealed class FakeWindow : IViewerWindow
-    {
-        private readonly List<string> _calls = new();
-
-        public string? DocumentKey { get; private set; }
-
-        public bool IsShowingDiff { get; set; }
-
-        public int BringToFrontCount { get; private set; }
-
-        public IReadOnlyList<string> Calls => _calls;
-
-        public void OpenPath(string path)
-        {
-            DocumentKey = path;
-            _calls.Add("open " + Path.GetFileName(path));
-        }
-
-        public void BringToFront() => BringToFrontCount++;
-    }
 
     /// <summary>泵一下消息循环，好让 BeginInvoke 过来的请求真的被执行。</summary>
     private static void Pump(int ms)

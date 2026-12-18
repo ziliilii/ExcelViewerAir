@@ -14,22 +14,27 @@
          源图与生成脚本见 assets\icon\ 与 tools\make_app_icon.ps1。 -->
     <ApplicationIcon>app.ico</ApplicationIcon>
 
-    <!-- 只读查看器：不往用户目录写任何配置 -->
+    <!-- 只读查看器的 Windows 应用清单 -->
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <InvariantGlobalization>false</InvariantGlobalization>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
 
-    <!-- 发布成依赖系统运行时的独立 exe（本机已装 .NET 10 桌面运行时）。
-         不用自包含单文件的原因：离线 NuGet 缓存里没有匹配版本的
-         Microsoft.NETCore.App.Runtime / .Host 包，自包含还原会失败。 -->
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
-    <SelfContained>false</SelfContained>
     <UseAppHost>true</UseAppHost>
 
     <!-- 性能：WPF 桌面应用用工作站 GC 更省内存 -->
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
     <TieredPGO>true</TieredPGO>
+  </PropertyGroup>
+
+  <!-- Release 发布为单个 EXE，包含桌面运行时、原生库和 ExcelDataReader。 -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <PublishSelfContained>true</PublishSelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebugType>embedded</DebugType>
   </PropertyGroup>
 
   <!--
@@ -43,7 +48,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="ExcelDataReader" Version="3.6.0" />
+    <PackageReference Include="ExcelDataReader" Version="3.9.0" />
+    <PackageReference Include="OpenMcdf" Version="3.4.0" />
   </ItemGroup>
 
   <!-- 除了嵌进 exe 的资源（ApplicationIcon），窗口标题栏还要在运行时读它，

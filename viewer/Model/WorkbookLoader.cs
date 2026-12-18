@@ -23,7 +23,7 @@ public readonly record struct FreezePanes(int Rows, int Cols)
 }
 
 /// <summary>工作簿加载器：xlsx / xls / xlsm / csv 只读解析，不修改源文件。</summary>
-public static class WorkbookLoader
+public static partial class WorkbookLoader
 {
     private const string RelationshipNs = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
@@ -73,7 +73,7 @@ public static class WorkbookLoader
     /// 读取指定序号的工作表。<paramref name="sheetIndex"/> 从 0 开始。
     /// 会在后台线程调用，不触碰 UI。
     /// </summary>
-    public static Sheet LoadSheet(string path, int sheetIndex, StringPool pool, CancellationToken ct = default)
+    public static Sheet LoadSheet(string path, int sheetIndex, StringPool pool, CancellationToken ct = default, bool includeComments = true)
     {
         var sw = Stopwatch.StartNew();
         Sheet sheet;
@@ -90,7 +90,7 @@ public static class WorkbookLoader
 
         // 冻结窗格：Excel 里冻住的那几行/几列就是表头，冻结信息拿不到就按不冻结处理。
         // 至少留一行/一列可滚动，避免整表都被冻住导致滚动模型退化。
-        var pane = ReadFreezePanes(path, sheetIndex);
+        var pane = ReadMetadata(path, sheetIndex, includeComments ? sheet : null, ct);
         sheet.FreezeRows = Math.Min(pane.Rows, Math.Max(0, sheet.RowCount - 1));
         sheet.FreezeCols = Math.Min(pane.Cols, Math.Max(0, sheet.ColCount - 1));
 
@@ -102,102 +102,77 @@ public static class WorkbookLoader
     /// 读指定工作表的冻结窗格配置。只认 state="frozen" / "frozenSplit"（真冻结），
     /// "split"（可拖动的分割条）不算表头。xls / xlsb / csv 读不到，返回 <see cref="FreezePanes.None"/>。
     /// </summary>
-    public static FreezePanes ReadFreezePanes(string path, int sheetIndex)
+    public static FreezePanes ReadFreezePanes(string path, int sheetIndex) =>
+        ReadMetadata(path, sheetIndex, null, CancellationToken.None);
+
+    private static FreezePanes ReadMetadata(string path, int index, Sheet? sheet, CancellationToken ct)
     {
-        var ext = Path.GetExtension(path);
-        if (!ext.Equals(".xlsx", StringComparison.OrdinalIgnoreCase)
-            && !ext.Equals(".xlsm", StringComparison.OrdinalIgnoreCase))
+        var pane = FreezePanes.None;
+        var ext = Path.GetExtension(path).ToLowerInvariant();
+        if (ext == ".csv")
         {
-            return FreezePanes.None;
+            return pane;
         }
 
         try
         {
-            using var zip = ZipFile.OpenRead(path);
-            var parts = SheetXmlParts(zip);
-            if (sheetIndex < 0 || sheetIndex >= parts.Count)
+            using var stream = OpenRead(path);
+            if (ext == ".xls")
             {
-                return FreezePanes.None;
+                if (sheet != null)
+                {
+                    BinaryComments.ReadXls(stream, sheet, ct);
+                }
+                return pane;
             }
 
-            return ReadPane(zip, parts[sheetIndex]);
+            using var zip = new ZipArchive(stream, ZipArchiveMode.Read);
+            var binary = ext == ".xlsb";
+            var workbook = binary ? "xl/workbook.bin" : "xl/workbook.xml";
+            var entry = FindEntry(zip, workbook);
+            if (entry == null)
+            {
+                return pane;
+            }
+
+            var links = Relationships(zip, workbook);
+            var id = binary ? BinaryComments.SheetId(entry, sheet?.Name, index, ct) : SheetId(entry, sheet?.Name, index);
+            if (id == null || !links.TryGetValue(id, out var link))
+            {
+                return pane;
+            }
+
+            if (!binary)
+            {
+                pane = ReadPane(zip, link.Target);
+            }
+            if (sheet != null)
+            {
+                ReadComments(zip, link.Target, links.Values, sheet, ct);
+            }
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
         {
-            // 冻结信息读不到不算打开失败：退化成"不冻结"，表格照常看
-            return FreezePanes.None;
+            // 部分第三方导出器的批注或关系文件不完整，仍允许只读查看表格正文。
+            Debug.WriteLine(ex);
         }
+
+        return pane;
     }
 
-    /// <summary>按工作簿里的工作表顺序，返回各自的 sheet xml 部件名。</summary>
-    private static List<string> SheetXmlParts(ZipArchive zip)
+    private static string? SheetId(ZipArchiveEntry entry, string? name, int index)
     {
-        var parts = new List<string>();
-        var rels = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
-        var relEntry = FindEntry(zip, "xl/_rels/workbook.xml.rels");
-        if (relEntry is not null)
+        using var stream = entry.Open();
+        using var reader = XmlReader.Create(stream, XmlSettings);
+        while (reader.Read())
         {
-            using var stream = relEntry.Open();
-            using var reader = XmlReader.Create(stream, XmlSettings);
-            while (reader.Read())
+            if (reader.NodeType == XmlNodeType.Element && reader.LocalName == "sheet" &&
+                (name == null ? index-- == 0 : reader.GetAttribute("name") == name))
             {
-                if (reader.NodeType != XmlNodeType.Element || reader.LocalName != "Relationship")
-                {
-                    continue;
-                }
-
-                var id = reader.GetAttribute("Id");
-                var target = reader.GetAttribute("Target");
-                if (!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(target))
-                {
-                    rels[id] = target;
-                }
+                return reader.GetAttribute("id", RelationshipNs) ?? reader.GetAttribute("r:id");
             }
         }
-
-        var workbookEntry = FindEntry(zip, "xl/workbook.xml");
-        if (workbookEntry is null)
-        {
-            return parts;
-        }
-
-        using (var stream = workbookEntry.Open())
-        using (var reader = XmlReader.Create(stream, XmlSettings))
-        {
-            while (reader.Read())
-            {
-                if (reader.NodeType != XmlNodeType.Element || reader.LocalName != "sheet")
-                {
-                    continue;
-                }
-
-                var rid = reader.GetAttribute("id", RelationshipNs);
-                if (rid is not null && rels.TryGetValue(rid, out var target))
-                {
-                    parts.Add(NormalizePartName(target));
-                }
-            }
-        }
-
-        return parts;
-    }
-
-    /// <summary>把 rels 里的 Target（相对 xl/ 或绝对 /xl/...）规范成 zip 里的部件名。</summary>
-    private static string NormalizePartName(string target)
-    {
-        var t = target.Replace('\\', '/');
-        if (t.StartsWith('/'))
-        {
-            return t[1..];
-        }
-
-        while (t.StartsWith("./", StringComparison.Ordinal))
-        {
-            t = t[2..];
-        }
-
-        return "xl/" + t;
+        return null;
     }
 
     /// <summary>只读到 &lt;sheetData&gt; 之前就停：sheetViews 在它前面，不用解压整张表。</summary>

@@ -1,11 +1,9 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
-using System.Windows.Media;
 using System.Windows.Threading;
 using ExcelViewer.Controls;
 using ExcelViewer.Model;
@@ -14,28 +12,19 @@ using Microsoft.Win32;
 
 namespace ExcelViewer;
 
-public partial class MainWindow : IViewerWindow
+public partial class MainWindow
 {
     private readonly DispatcherTimer _searchDebounce;
-    private readonly StringPool _pool = new();
-
-    private string? _filePath;
-
-    /// <summary>
-    /// 这个窗口代表哪个文件（<see cref="FileKey"/> 归一后的路径）。
-    /// 点开就立刻记下、不等解析完成 —— 三万行的表要读几百毫秒，
-    /// 这期间再点同一个表不能再冒出第二个窗口。
-    /// </summary>
-    private string? _documentKey;
-
-    private List<string> _sheetNames = new();
+    private readonly DispatcherTimer _refreshTimer = new(DispatcherPriority.Background)
+    {
+        Interval = TimeSpan.FromSeconds(1),
+    };
+    private WorkbookTab? _active;
     private Sheet? _sheet;
-    private int _sheetIndex = -1;
-    private CancellationTokenSource? _loadCts;
+    private int _diffVersion;
     private CancellationTokenSource? _searchCts;
     private SearchResult _searchResult = SearchResult.Empty;
     private bool _hideHeaderRow;
-    private long _openStopwatchTicks;
     private DiffView? _diffView;
 
     /// <summary>diff 视图里"写回"的目标（原始文件路径）。</summary>
@@ -86,45 +75,26 @@ public partial class MainWindow : IViewerWindow
         BtnClearSearch.IsEnabled = false;
 
         Loaded += OnLoaded;
-
-        // 外壳外观（圆角 / 云母）要等 HWND 建好才能设，放在 SourceInitialized 里做
-        SourceInitialized += OnSourceInitialized;
-    }
-
-    /// <summary>没有云母时根容器用的不透明层填色，和 Styles.xaml 里的 AppBaseBrush 同色。</summary>
-    private static readonly Brush SolidBaseBrush = Frozen("#FFFFFFFF");
-
-    private void OnSourceInitialized(object? sender, EventArgs e)
-    {
-        Chrome.Apply(this);
-        SyncBaseBrush();
-    }
-
-    /// <summary>
-    /// 云母生效时把根底色让出去，材质才透得上来；没生效就保持不透明的层填色。
-    /// 这一步只改根容器的底，表格数据区自己有底，不会跟着变透明。
-    /// </summary>
-    private void SyncBaseBrush() => SetBaseBrush(Chrome.MicaApplied ? Brushes.Transparent : SolidBaseBrush);
-
-    /// <summary>
-    /// 离屏自检（--png-window）专用：渲染前把让出去的底色补回不透明。
-    /// 不补的话半透明外壳会被合成到透明底上，PNG 与实际观感对不上，自检截图就失去诊断价值了。
-    /// </summary>
-    internal void UseSolidBaseForCapture() => SetBaseBrush(SolidBaseBrush);
-
-    private static void SetBaseBrush(Brush brush)
-    {
-        if (Application.Current is { } app)
+        Deactivated += (_, _) => Grid.HideComment();
+        AutoRefresh.Unchecked += (_, _) =>
         {
-            app.Resources["AppBaseBrush"] = brush;
-        }
-    }
+            foreach (WorkbookTab tab in FileTabs.Items)
+            {
+                tab.PauseRefresh();
+            }
+        };
+        _refreshTimer.Tick += (_, _) =>
+        {
+            if (AutoRefresh.IsChecked == true)
+            {
+                foreach (WorkbookTab tab in FileTabs.Items)
+                {
+                    _ = CheckForChangesAsync(tab);
+                }
+            }
+        };
 
-    private static Brush Frozen(string hex)
-    {
-        var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
-        brush.Freeze();
-        return brush;
+        InitializeTheme();
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -133,187 +103,237 @@ public partial class MainWindow : IViewerWindow
         UpdateStatus();
     }
 
-    // ================= 去重：被 ViewerWindows 当成一扇普通窗口 =================
+    // ================= 文件标签 =================
 
-    string? IViewerWindow.DocumentKey => _documentKey;
-
-    bool IViewerWindow.IsShowingDiff => _diffView?.IsActive == true;
-
-    void IViewerWindow.OpenPath(string path) => OpenFileAsync(path);
-
-    void IViewerWindow.BringToFront() => WindowFocus.BringToFront(this);
-
-    // ================= 打开 / 加载 =================
-
-    public async void OpenFileAsync(string path)
+    internal void OpenFiles(IEnumerable<string> paths)
     {
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        WorkbookTab? last = null;
+        var unsupported = false;
+        foreach (var path in paths)
         {
-            ShowBusyError($"找不到文件：{path}");
-            return;
-        }
-
-        if (!WorkbookLoader.IsSupported(path))
-        {
-            ShowBusyError("这个文件类型暂时看不了，目前支持 xlsx / xlsm / xls / xlsb / csv。");
-            return;
-        }
-
-        _documentKey = FileKey.Of(path);
-
-        _loadCts?.Cancel();
-        var cts = new CancellationTokenSource();
-        _loadCts = cts;
-
-        _openStopwatchTicks = Stopwatch.GetTimestamp();
-        ShowBusy("正在打开…", Path.GetFileName(path));
-
-        try
-        {
-            var names = await Task.Run(() => WorkbookLoader.ReadSheetNames(path), cts.Token);
-            if (cts.IsCancellationRequested)
+            var key = FileKey.Of(path);
+            if (!WorkbookLoader.IsSupported(key))
             {
-                return;
+                unsupported = true;
+                continue;
             }
 
-            _filePath = path;
-            _sheetNames = names;
-            _pool.Clear();
-            SearchService.ClearCache();
-            _sheet = null;
-            _sheetIndex = -1;
-            _searchResult = SearchResult.Empty;
-            Grid.Search = SearchResult.Empty;
-            SearchBox.Text = string.Empty;
-            ClearSearchUi();
-
-            BuildSheetTabs();
-            Title = $"{Path.GetFileName(path)} — Excel 查看器";
-
-            await LoadSheetAsync(0, keepScroll: false);
+            last = FileTabs.Items.Cast<WorkbookTab>().FirstOrDefault(
+                tab => StringComparer.OrdinalIgnoreCase.Equals(tab.FilePath, key));
+            if (last == null)
+            {
+                last = new WorkbookTab(key);
+                FileTabs.Items.Add(last);
+                _ = LoadTabAsync(last);
+            }
         }
-        catch (OperationCanceledException)
+
+        if (last != null)
         {
-            // 用户切了另一个文件，忽略
+            FileTabs.Visibility = Visibility.Visible;
+            _refreshTimer.Start();
+            if (last == _active)
+            {
+                if (_diffTargetPath != null)
+                {
+                    CloseDiff();
+                }
+
+                FileTabs.ScrollIntoView(last);
+                Grid.Focus();
+            }
+            else
+            {
+                FileTabs.SelectedItem = last;
+            }
         }
-        catch (Exception ex)
+        else if (unsupported)
         {
-            ShowBusyError("这个文件没能打开：" + ex.Message);
+            ShowBusyError("这个文件类型暂时看不了，目前支持 xlsx / xlsm / xls / xlsb / csv。");
         }
     }
 
-    private async Task LoadSheetAsync(int index, bool keepScroll)
+    private void OnFileSelected(object sender, SelectionChangedEventArgs e)
     {
-        var path = _filePath;
-        if (path is null || index < 0 || index >= _sheetNames.Count)
+        if (_active != null)
+        {
+            _active.Query = SearchBox.Text;
+            if (_sheet != null)
+            {
+                _active.Position = Grid.CapturePosition();
+            }
+        }
+
+        ExitDiff();
+        _active = FileTabs.SelectedItem as WorkbookTab;
+        SearchBox.Text = _active?.Query ?? "";
+        DisplayTab();
+        if (_active != null)
+        {
+            FileTabs.ScrollIntoView(_active);
+        }
+        Grid.Focus();
+    }
+
+    private void OnCloseFile(object sender, RoutedEventArgs e)
+    {
+        var tab = (sender as Button)?.DataContext as WorkbookTab ?? _active;
+        if (tab == null)
         {
             return;
         }
 
-        _loadCts?.Cancel();
-        var cts = new CancellationTokenSource();
-        _loadCts = cts;
-
-        ShowBusy(
-            _sheetNames.Count > 1 ? $"正在读取工作表「{_sheetNames[index]}」…" : "正在读取数据…",
-            Path.GetFileName(path));
-
-        try
+        tab.Close();
+        if (tab == _active && FileTabs.Items.Count > 1)
         {
-            var sheet = await Task.Run(
-                () => WorkbookLoader.LoadSheet(path, index, _pool, cts.Token),
-                cts.Token);
-            if (cts.IsCancellationRequested)
-            {
-                return;
-            }
+            var index = FileTabs.SelectedIndex;
+            FileTabs.SelectedIndex = index + 1 < FileTabs.Items.Count ? index + 1 : index - 1;
+        }
 
-            _sheet = sheet;
-            _sheetIndex = index;
-            _searchResult = SearchResult.Empty;
-            Grid.Search = SearchResult.Empty;
+        FileTabs.Items.Remove(tab);
+        if (FileTabs.Items.Count == 0)
+        {
+            _refreshTimer.Stop();
+            FileTabs.Visibility = Visibility.Collapsed;
+        }
 
-            var header = HeaderDetection.Detect(sheet);
-            Grid.DetectedHeaderRow = header.HeaderRowIndex;
-            Grid.SetSheet(sheet, keepScroll);
+        SearchService.ClearCache();
+        Grid.Focus();
+    }
+
+    private async Task CheckForChangesAsync(WorkbookTab tab)
+    {
+        if (await tab.HasChangedAsync() && AutoRefresh.IsChecked == true)
+        {
+            await LoadTabAsync(tab, automatic: true);
+        }
+    }
+
+    private async Task LoadTabAsync(WorkbookTab tab, string? sheetName = null, bool automatic = false)
+    {
+        if (tab == _active && !automatic)
+        {
+            ShowBusy("正在读取…", sheetName ?? tab.Name);
+        }
+
+        var previous = tab.Sheet;
+        if (!await tab.LoadAsync(sheetName, automatic))
+        {
+            return;
+        }
+
+        if (previous != null && tab.Sheet != previous)
+        {
+            SearchService.ClearCache();
+        }
+
+        if (tab != _active || _diffTargetPath != null)
+        {
+            return;
+        }
+
+        if (tab.Error != null)
+        {
+            UpdateFileInfo();
             UpdateSheetTabSelection();
             HideBusy();
-
-            // 冻结窗格的两个用途：
-            //   1) 冻结块由 ExcelGrid 钉在顶部（表头一直在，往下翻也知道每列是什么）；
-            //   2) 打开时直接看第一行数据，不用手动往下滚。
-            // 没冻结的表沿用老办法：把 GDE_FIELD_NAMES 那一行滚到视口最上方。
-            if (!keepScroll)
+            if (!automatic)
             {
-                if (sheet.FreezeRows > 0)
-                {
-                    Grid.ScrollToRowOffset(0);
-                    if (sheet.RowCount > sheet.FreezeRows)
-                    {
-                        Grid.SetActiveCell(sheet.FreezeRows, 0, ensureVisible: false);
-                    }
-                }
-                else if (header.HeaderRowIndex > 0)
-                {
-                    var rowPx = Grid.Model.RowHeight;
-                    Grid.ScrollToRowOffset(Math.Max(0, (header.HeaderRowIndex - 1) * rowPx));
-                }
+                ShowBusyError("读取失败：" + tab.Error);
             }
+            return;
+        }
 
-            // 首屏就绪即记录耗时，用于对比 WPS/Excel 的打开速度
-            var ms = Stopwatch.GetElapsedTime(_openStopwatchTicks).TotalMilliseconds;
-            LoadTimeText.Text = $"打开耗时 {ms:F0} ms";
-            FileInfoText.Text = $"{Path.GetFileName(path)} · {_sheetNames.Count} 个工作表";
+        if (_sheet != null && _sheet.Name == tab.Sheet?.Name)
+        {
+            tab.Position = Grid.CapturePosition();
+        }
+        DisplayTab();
+    }
 
-            UpdateStatus();
-            UpdatePreview();
+    private void UpdateFileInfo()
+    {
+        FileInfoText.Text = _active == null ? "" : $"{_active.Name} · {_active.Names.Count} 个工作表";
+        LoadTimeText.Text = _active?.Status ?? "";
+        LoadTimeText.ToolTip = _active?.Error;
+    }
 
-            if (SearchBox.Text.Length > 0)
+    private void DisplayTab()
+    {
+        _searchDebounce.Stop();
+        _searchCts?.Cancel();
+        _searchResult = SearchResult.Empty;
+        Grid.Search = SearchResult.Empty;
+        ClearSearchUi();
+        HideBusy();
+
+        var tab = _active;
+        _sheet = tab?.Sheet;
+        Title = tab == null ? "Excel 查看器" : $"{tab.Name} — Excel 查看器";
+        UpdateFileInfo();
+        BuildSheetTabs();
+
+        Grid.DetectedHeaderRow = _sheet == null ? -1 : HeaderDetection.Detect(_sheet).HeaderRowIndex;
+        Grid.SetSheet(_sheet, tab?.Position);
+        if (_sheet == null)
+        {
+            if (tab?.Loading == true && tab.Error == null)
             {
-                RunSearch();
+                ShowBusy("正在打开…", tab.Name);
+            }
+            else if (tab?.Error != null)
+            {
+                ShowBusyError("读取失败：" + tab.Error);
+            }
+            return;
+        }
+
+        if (tab?.Position == null)
+        {
+            if (_sheet.FreezeRows > 0 && _sheet.RowCount > _sheet.FreezeRows)
+            {
+                Grid.SetActiveCell(_sheet.FreezeRows, 0, ensureVisible: false);
+            }
+            else if (Grid.DetectedHeaderRow > 0)
+            {
+                Grid.ScrollToRowOffset((Grid.DetectedHeaderRow - 1) * Grid.Model.RowHeight);
             }
         }
-        catch (OperationCanceledException)
-        {
-            // 切换工作表/文件导致的中断，属于正常流程
-        }
-        catch (Exception ex)
-        {
-            ShowBusyError("这个工作表没能读取：" + ex.Message);
-        }
+
+        // 刷新和切换文件时重算命中，但不把阅读位置拉回第一条。
+        RunSearch(jumpToFirst: tab?.Position == null);
     }
 
     private void BuildSheetTabs()
     {
         SheetTabs.Children.Clear();
-        if (_sheetNames.Count <= 1)
+        var tab = _active;
+        if (tab == null || tab.Names.Count <= 1)
         {
             SheetTabBar.Visibility = Visibility.Collapsed;
             return;
         }
 
         SheetTabBar.Visibility = Visibility.Visible;
-        for (var i = 0; i < _sheetNames.Count; i++)
+        for (var i = 0; i < tab.Names.Count; i++)
         {
             var index = i;
-            var tab = new ToggleButton
+            var button = new ToggleButton
             {
-                Content = $"{_sheetNames[i]}  ({index + 1})",
+                Content = $"{tab.Names[i]}  ({i + 1})",
                 Style = (Style)FindResource("SheetTab"),
-                Tag = index,
-                IsChecked = false,
+                Tag = i,
+                IsChecked = i == tab.Index,
             };
-            tab.Click += async (_, _) =>
+            button.Click += (_, _) =>
             {
-                if (_sheetIndex == index)
+                UpdateSheetTabSelection();
+                if (tab.Index != index || tab.Loading)
                 {
-                    UpdateSheetTabSelection();
-                    return;
+                    _ = LoadTabAsync(tab, tab.Names[index]);
                 }
-
-                await LoadSheetAsync(index, keepScroll: false);
             };
-            SheetTabs.Children.Add(tab);
+            SheetTabs.Children.Add(button);
         }
     }
 
@@ -323,7 +343,7 @@ public partial class MainWindow : IViewerWindow
         {
             if (child is ToggleButton tb && tb.Tag is int idx)
             {
-                tb.IsChecked = idx == _sheetIndex;
+                tb.IsChecked = idx == _active?.Index;
             }
         }
     }
@@ -336,6 +356,7 @@ public partial class MainWindow : IViewerWindow
         BtnClearSearch.IsEnabled = SearchBox.Text.Length > 0;
 
         _searchDebounce.Stop();
+        _searchCts?.Cancel();
         if (_sheet is null)
         {
             return;
@@ -353,7 +374,7 @@ public partial class MainWindow : IViewerWindow
         _searchDebounce.Start();
     }
 
-    private void RunSearch()
+    private void RunSearch(bool jumpToFirst = true)
     {
         var sheet = _sheet;
         if (sheet is null)
@@ -390,12 +411,12 @@ public partial class MainWindow : IViewerWindow
                         return;
                     }
 
-                    ApplySearchResult(task.Result);
+                    ApplySearchResult(task.Result, jumpToFirst);
                 },
                 TaskScheduler.FromCurrentSynchronizationContext());
     }
 
-    private void ApplySearchResult(SearchResult result)
+    private void ApplySearchResult(SearchResult result, bool jumpToFirst)
     {
         _searchResult = result;
         Grid.Search = result;
@@ -424,7 +445,7 @@ public partial class MainWindow : IViewerWindow
 
         // 自动跳到第一个命中
         var first = result.NextHitRow(-1);
-        if (first >= 0)
+        if (jumpToFirst && first >= 0)
         {
             GoToHit(first);
         }
@@ -547,38 +568,28 @@ public partial class MainWindow : IViewerWindow
 
     // ================= 文件操作 =================
 
-    private async void OnOpenClick(object sender, RoutedEventArgs e)
+    private void OnOpenClick(object sender, RoutedEventArgs e)
     {
         var dlg = new OpenFileDialog
         {
             Title = "选择要查看的表",
+            Multiselect = true,
             Filter = "配表文件|*.xlsx;*.xlsm;*.xlsb;*.xls;*.csv|Excel 工作簿|*.xlsx;*.xlsm;*.xlsb;*.xls|CSV|*.csv|所有文件|*.*",
             CheckFileExists = true,
         };
 
         if (dlg.ShowDialog(this) == true)
         {
-            await OpenFileAndWaitAsync(dlg.FileName);
+            OpenFiles(dlg.FileNames);
         }
     }
 
-    private async Task OpenFileAndWaitAsync(string path)
+    private void OnReloadClick(object sender, RoutedEventArgs e)
     {
-        OpenFileAsync(path);
-        await Task.CompletedTask;
-    }
-
-    private async void OnReloadClick(object sender, RoutedEventArgs e)
-    {
-        if (_filePath is null)
+        if (_active != null && _diffTargetPath == null)
         {
-            return;
+            _ = LoadTabAsync(_active);
         }
-
-        _pool.Clear();
-        SearchService.ClearCache();
-        var keepIndex = _sheetIndex;
-        await LoadSheetAsync(keepIndex < 0 ? 0 : keepIndex, keepScroll: false);
     }
 
     private void OnCopyCellClick(object sender, RoutedEventArgs e)
@@ -616,13 +627,19 @@ public partial class MainWindow : IViewerWindow
             return;
         }
 
-        var oldPath = _filePath ?? dlg.FileName;
+        var oldPath = _active?.FilePath ?? dlg.FileName;
         ShowDiffAsync(oldPath, dlg.FileName);
     }
 
     private void OnWindowClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
-        _loadCts?.Cancel();
+        _refreshTimer.Stop();
+        _searchDebounce.Stop();
+        _diffVersion++;
+        foreach (WorkbookTab tab in FileTabs.Items)
+        {
+            tab.Close();
+        }
         _searchCts?.Cancel();
     }
 
@@ -649,8 +666,7 @@ public partial class MainWindow : IViewerWindow
             return;
         }
 
-        var file = files.FirstOrDefault(WorkbookLoader.IsSupported) ?? files[0];
-        OpenFileAsync(file);
+        OpenFiles(files);
         e.Handled = true;
     }
 
@@ -685,6 +701,7 @@ public partial class MainWindow : IViewerWindow
         var sheet = _sheet;
         if (sheet is null)
         {
+            StatusHint.Text = "只读";
             StatusCell.Text = "—";
             StatusSize.Text = string.Empty;
             StatusRow.Text = string.Empty;
@@ -779,7 +796,7 @@ public partial class MainWindow : IViewerWindow
         MenuPreviewPane.IsChecked = open;
 
         PreviewHeader.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        PreviewTextBox.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        PreviewBody.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         PreviewCollapsedBar.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
         // 收起时不留分隔线：整条就只剩那一行摘要
         PreviewSplitter.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
@@ -881,6 +898,14 @@ public partial class MainWindow : IViewerWindow
     private void UpdatePreview()
     {
         var sheet = _sheet;
+        var comment = sheet?.GetComment(Grid.ActiveRow, Grid.ActiveCol);
+        CommentPanel.Visibility = comment == null ? Visibility.Collapsed : Visibility.Visible;
+        CommentColumn.Width = comment == null ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+        CommentTextBox.Text = comment ?? "";
+        if (comment != null)
+        {
+            CommentTextBox.ScrollToHome();
+        }
 
         if (sheet is null)
         {
@@ -896,6 +921,10 @@ public partial class MainWindow : IViewerWindow
             PreviewCollapsedText.Text = collapsedText.Length == 0
                 ? "（空单元格）"
                 : OneLineSummary(collapsedText);
+            if (comment != null)
+            {
+                PreviewCollapsedText.Text = $"[批注] {OneLineSummary(comment)}  ·  {PreviewCollapsedText.Text}";
+            }
         }
 
         if (!_previewPaneOpen)
@@ -972,12 +1001,18 @@ public partial class MainWindow : IViewerWindow
             return;
         }
 
+        ExitDiff();
+        var version = ++_diffVersion;
         _diffTargetPath = oldPath;
         ShowBusy("正在比对改动…", $"{Path.GetFileName(oldPath)}  ←→  {Path.GetFileName(newPath)}");
 
         try
         {
             var report = await Task.Run(() => DiffService.Compare(oldPath, newPath));
+            if (version != _diffVersion)
+            {
+                return;
+            }
             HideBusy();
             // 比对表是另一张表（盖在主表格上面），预览条在这里只会显示主表里过期的格子，
             // 所以先收起并换成一句说明；关掉对比后会自动恢复成展开状态。
@@ -989,7 +1024,11 @@ public partial class MainWindow : IViewerWindow
         }
         catch (Exception ex)
         {
-            ShowBusyError("比对没能完成：" + ex.Message);
+            if (version == _diffVersion)
+            {
+                CloseDiff();
+                ShowBusyError("比对没能完成：" + ex.Message);
+            }
         }
     }
 
@@ -1043,9 +1082,15 @@ public partial class MainWindow : IViewerWindow
                 MessageBoxButton.OK,
                 MessageBoxImage.Information);
 
-            _diffView?.Hide();
-            AppPreviewPane(true);
-            OpenFileAsync(target);
+            CloseDiff();
+            if (_active != null)
+            {
+                _ = LoadTabAsync(_active);
+            }
+            else
+            {
+                OpenFiles([target]);
+            }
         }
         catch (Exception ex)
         {
@@ -1089,15 +1134,29 @@ public partial class MainWindow : IViewerWindow
         }
     }
 
-    private void OnDiffClose(object sender, RoutedEventArgs e)
+    private void OnDiffClose(object sender, RoutedEventArgs e) => CloseDiff();
+
+    private void CloseDiff()
     {
+        if (_active != null && _sheet != null)
+        {
+            _active.Position = Grid.CapturePosition();
+        }
+        ExitDiff();
+        DisplayTab();
+    }
+
+    private void ExitDiff()
+    {
+        if (_diffTargetPath == null)
+        {
+            return;
+        }
+
+        _diffVersion++;
+        _diffTargetPath = null;
         _diffView?.Hide();
         AppPreviewPane(true);
-        if (_filePath is not null)
-        {
-            Title = $"{Path.GetFileName(_filePath)} — Excel 查看器";
-            OpenFileAsync(_filePath);
-        }
     }
 
     // ================= 加载遮罩 =================
@@ -1132,6 +1191,8 @@ public partial class MainWindow : IViewerWindow
         const string text =
             "快捷键\n\n" +
             "Ctrl+O        打开文件\n" +
+            "Ctrl+Tab / Ctrl+Shift+Tab    切换文件\n" +
+            "Ctrl+W        关闭当前文件\n" +
             "F5            重新加载当前文件\n" +
             "Ctrl+F        定位到搜索框\n" +
             "F3 / 回车     下一个命中\n" +
@@ -1159,7 +1220,9 @@ public partial class MainWindow : IViewerWindow
             "· 首屏只解析当前工作表，几万行也是秒开\n" +
             "· 自绘虚拟化表格，滚动到第几万行都不掉帧\n" +
             "· 全表关键字搜索，命中行整行高亮\n\n" +
-            "只读打开，不会修改任何原始文件。",
+            "只读打开，不会修改任何原始文件。\n\n" +
+            "旧版 XLS 批注使用 OpenMcdf 3.4.0（MPL-2.0）\n" +
+            "https://github.com/openmcdf/openmcdf",
             "关于",
             MessageBoxButton.OK,
             MessageBoxImage.Information);
@@ -1172,7 +1235,19 @@ public partial class MainWindow : IViewerWindow
         base.OnPreviewKeyDown(e);
         var ctrl = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
 
-        if (e.Key == Key.O && ctrl)
+        if (e.Key == Key.Tab && ctrl && FileTabs.Items.Count > 0)
+        {
+            var count = FileTabs.Items.Count;
+            var delta = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? -1 : 1;
+            FileTabs.SelectedIndex = (FileTabs.SelectedIndex + delta + count) % count;
+            e.Handled = true;
+        }
+        else if (e.Key == Key.W && ctrl)
+        {
+            OnCloseFile(this, new RoutedEventArgs());
+            e.Handled = true;
+        }
+        else if (e.Key == Key.O && ctrl)
         {
             OnOpenClick(this, new RoutedEventArgs());
             e.Handled = true;
@@ -1211,15 +1286,10 @@ public partial class MainWindow : IViewerWindow
             OnClearSearch(this, new RoutedEventArgs());
             e.Handled = true;
         }
-        else if (e.Key == Key.Tab && SheetTabs.Children.Count > 1 && !SearchBox.IsKeyboardFocusWithin)
+        else if (e.Key == Key.Tab && _diffTargetPath == null && _active is { Names.Count: > 1 } tab && !SearchBox.IsKeyboardFocusWithin)
         {
-            var next = (Grid.ActiveRow >= 0 ? _sheetIndex + 1 : 0) % SheetTabs.Children.Count;
-            if (next < 0)
-            {
-                next += SheetTabs.Children.Count;
-            }
-
-            _ = LoadSheetAsync(next, keepScroll: false);
+            var next = (tab.Index + 1) % tab.Names.Count;
+            _ = LoadTabAsync(tab, tab.Names[next]);
             e.Handled = true;
         }
         else if (e.Key is Key.OemPlus or Key.Add && ctrl)

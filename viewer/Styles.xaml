@@ -31,19 +31,11 @@
     <SolidColorBrush x:Key="AccentPressedBrush" Color="#FF0F5AA8" />
     <SolidColorBrush x:Key="OnAccentBrush" Color="#FFFFFFFF" />
 
-    <!-- 层填色。AppBaseBrush 是根容器的底：挂上云母时会被换成 Transparent 让材质透出来，
-         没有云母时保持 #F3F3F3 —— 所以它必须走 DynamicResource。 -->
-    <SolidColorBrush x:Key="AppBaseBrush" Color="#FFFFFFFF" />
+    <!-- 主界面和预览区域 -->
     <SolidColorBrush x:Key="LayerBrush" Color="#FFF3F3F3" />
     <SolidColorBrush x:Key="LayerAltBrush" Color="#FFEEEEEE" />
     <SolidColorBrush x:Key="CardBrush" Color="#FFFFFFFF" />
 
-    <!-- 外壳面：**刻意用不透明色**。
-         曾经试过做成半透明以透出云母（Mica），结果外壳带的实际颜色会变成
-         `0.6 × 浅灰 + 0.4 × 桌面壁纸` —— 壁纸深的地方上下两条就发灰发暗，
-         窗口挪个位置颜色还会变。这个不确定性不值得，改成稳定色。
-         色调跟内容区取齐（白），靠 Divider 做分隔，整个窗口读起来是一张干净的面。
-         想回到原来的浅灰：ChromeBrush 改 #FFF3F3F3、ChromeAltBrush 改 #FFEDEDED。 -->
     <SolidColorBrush x:Key="ChromeBrush" Color="#FFFFFFFF" />
     <SolidColorBrush x:Key="ChromeAltBrush" Color="#FFF7F7F7" />
     <SolidColorBrush x:Key="ChromeBorderBrush" Color="#14000000" />
@@ -60,6 +52,13 @@
     <SolidColorBrush x:Key="WarningBackgroundBrush" Color="#FFFFF6E0" />
     <SolidColorBrush x:Key="WarningBorderBrush" Color="#FFE8C88A" />
 
+    <SolidColorBrush x:Key="SuccessBrush" Color="#FF2E7D32" />
+    <SolidColorBrush x:Key="CommentBorderBrush" Color="#FFE7D8BC" />
+    <SolidColorBrush x:Key="CommentBackgroundBrush" Color="#FFFFFAEF" />
+    <SolidColorBrush x:Key="CommentTitleBrush" Color="#FF914922" />
+    <SolidColorBrush x:Key="DropOverlayBrush" Color="#CCFFFFFF" />
+    <SolidColorBrush x:Key="BusyOverlayBrush" Color="#99FFFFFF" />
+
     <sys:Double x:Key="UiFontSize">12.5</sys:Double>
 
     <!-- Win11 正文首选 Segoe UI Variable，中文回退到微软雅黑 -->
@@ -72,15 +71,16 @@
     <!-- ================= 菜单 ================= -->
 
     <Style x:Key="TopMenuItem" TargetType="MenuItem">
-        <Setter Property="Padding" Value="8,3" />
+        <Setter Property="Padding" Value="1,0" />
+        <Setter Property="Margin" Value="0,-4" />
         <Setter Property="FontSize" Value="{StaticResource UiFontSize}" />
-        <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
     </Style>
 
     <Style TargetType="Menu">
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="FontSize" Value="{StaticResource UiFontSize}" />
-        <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
     </Style>
 
     <!-- ================= 工具条按钮 ================= -->
@@ -92,7 +92,7 @@
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="BorderBrush" Value="Transparent" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ToggleButton">
@@ -107,16 +107,16 @@
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="{StaticResource SubtleHoverBrush}" />
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource ControlStrokeBrush}" />
+                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SubtleHoverBrush}" />
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource ControlStrokeBrush}" />
                         </Trigger>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentSubtleBrush}" />
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
-                            <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentSubtleBrush}" />
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
                         </Trigger>
                         <Trigger Property="IsPressed" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="{StaticResource SubtlePressedBrush}" />
+                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SubtlePressedBrush}" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -131,7 +131,7 @@
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="BorderBrush" Value="Transparent" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
@@ -146,14 +146,14 @@
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="{StaticResource SubtleHoverBrush}" />
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource ControlStrokeBrush}" />
+                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SubtleHoverBrush}" />
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource ControlStrokeBrush}" />
                         </Trigger>
                         <Trigger Property="IsPressed" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="{StaticResource SubtlePressedBrush}" />
+                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SubtlePressedBrush}" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
-                            <Setter Property="Foreground" Value="{StaticResource TextDisabledBrush}" />
+                            <Setter Property="Foreground" Value="{DynamicResource TextDisabledBrush}" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -167,24 +167,24 @@
     <Style x:Key="SearchBox" TargetType="TextBox">
         <Setter Property="FontSize" Value="13" />
         <Setter Property="Padding" Value="7,3" />
-        <Setter Property="BorderBrush" Value="{StaticResource ControlStrokeStrongBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeStrongBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Background" Value="Transparent" />
-        <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
-        <Setter Property="CaretBrush" Value="{StaticResource TextPrimaryBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+        <Setter Property="CaretBrush" Value="{DynamicResource TextPrimaryBrush}" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
     </Style>
 
     <!-- 搜索框外框：聚焦时描边加深并透出强调色（WinUI 的输入框聚焦态） -->
     <Style x:Key="SearchBoxShell" TargetType="Border">
-        <Setter Property="Background" Value="{StaticResource CardBrush}" />
-        <Setter Property="BorderBrush" Value="{StaticResource ControlStrokeStrongBrush}" />
+        <Setter Property="Background" Value="{DynamicResource CardBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource ControlStrokeStrongBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="CornerRadius" Value="{StaticResource ControlCornerRadius}" />
         <Style.Triggers>
             <Trigger Property="IsKeyboardFocusWithin" Value="True">
-                <Setter Property="BorderBrush" Value="{StaticResource AccentBrush}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
                 <Setter Property="BorderThickness" Value="2" />
             </Trigger>
         </Style.Triggers>
@@ -196,7 +196,7 @@
         <Setter Property="FontSize" Value="{StaticResource UiFontSize}" />
         <Setter Property="Padding" Value="14,4" />
         <Setter Property="Margin" Value="0,0,1,0" />
-        <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ToggleButton">
@@ -210,12 +210,12 @@
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="{StaticResource SubtleHoverBrush}" />
+                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource SubtleHoverBrush}" />
                         </Trigger>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="{StaticResource CardBrush}" />
-                            <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource AccentBrush}" />
-                            <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+                            <Setter TargetName="Bd" Property="Background" Value="{DynamicResource CardBrush}" />
+                            <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
                             <Setter Property="FontWeight" Value="SemiBold" />
                         </Trigger>
                     </ControlTemplate.Triggers>
@@ -227,15 +227,15 @@
     <!-- ================= 底部内容预览 ================= -->
 
     <!-- 只读多行，文本可选中复制；长文本靠自动换行 + 纵向滚动完整显示。
-         数据区保持不透明白底：这里是要逐字看配表内容的地方，不做任何半透明处理。 -->
+         数据区保持不透明底色：这里是要逐字看配表内容的地方，不做任何半透明处理。 -->
     <Style x:Key="PreviewBox" TargetType="TextBox">
         <Setter Property="FontSize" Value="12.5" />
         <Setter Property="FontFamily" Value="Consolas, Cascadia Mono, Microsoft YaHei UI, Segoe UI" />
         <Setter Property="Padding" Value="10,6" />
         <Setter Property="BorderThickness" Value="0" />
-        <Setter Property="Background" Value="{StaticResource CardBrush}" />
-        <Setter Property="Foreground" Value="#FF1B1B1B" />
-        <Setter Property="CaretBrush" Value="{StaticResource TextPrimaryBrush}" />
+        <Setter Property="Background" Value="{DynamicResource CardBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+        <Setter Property="CaretBrush" Value="{DynamicResource TextPrimaryBrush}" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
     </Style>
 
@@ -243,14 +243,14 @@
 
     <Style x:Key="StatusText" TargetType="TextBlock">
         <Setter Property="FontSize" Value="12" />
-        <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
         <Setter Property="VerticalAlignment" Value="Center" />
         <Setter Property="Margin" Value="0,0,14,0" />
     </Style>
 
     <Style x:Key="StatusStrong" TargetType="TextBlock">
         <Setter Property="FontSize" Value="12" />
-        <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
         <Setter Property="VerticalAlignment" Value="Center" />
         <Setter Property="Margin" Value="0,0,14,0" />
     </Style>
@@ -259,22 +259,22 @@
 
     <Style TargetType="Separator">
         <Setter Property="Margin" Value="3,4" />
-        <Setter Property="Background" Value="{StaticResource DividerBrush}" />
+        <Setter Property="Background" Value="{DynamicResource DividerBrush}" />
     </Style>
 
     <!-- 可拖动分隔线：WinUI 里这种 grip 平时不显眼，交互时才给强调色 -->
     <Style x:Key="PreviewSplitterStyle" TargetType="GridSplitter">
-        <Setter Property="Background" Value="{StaticResource SplitterBrush}" />
+        <Setter Property="Background" Value="{DynamicResource SplitterBrush}" />
         <Setter Property="Height" Value="5" />
         <Setter Property="HorizontalAlignment" Value="Stretch" />
         <Setter Property="VerticalAlignment" Value="Center" />
         <Setter Property="ShowsPreview" Value="False" />
         <Style.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
-                <Setter Property="Background" Value="{StaticResource SplitterHoverBrush}" />
+                <Setter Property="Background" Value="{DynamicResource SplitterHoverBrush}" />
             </Trigger>
             <Trigger Property="IsDragging" Value="True">
-                <Setter Property="Background" Value="{StaticResource SplitterHoverBrush}" />
+                <Setter Property="Background" Value="{DynamicResource SplitterHoverBrush}" />
             </Trigger>
         </Style.Triggers>
     </Style>

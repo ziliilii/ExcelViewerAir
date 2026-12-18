@@ -8,7 +8,8 @@
         Height="820"
         MinWidth="620"
         MinHeight="360"
-        Background="#FFFFFFFF"
+        Background="{DynamicResource ChromeBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}"
         FontFamily="{StaticResource UiFontFamily}"
         TextOptions.TextFormattingMode="Ideal"
         TextOptions.TextRenderingMode="ClearType"
@@ -17,20 +18,19 @@
         DragOver="OnWindowDragOver"
         Closing="OnWindowClosing">
 
-    <!-- 根容器铺一层底色：挂云母时 AppBaseBrush 会被换成 Transparent，
-         材质从这一层透上来；没有云母时它就是 #F3F3F3，离屏自检的合成结果也一致。 -->
-    <DockPanel Background="{DynamicResource AppBaseBrush}">
+    <DockPanel x:Name="ShellRoot" Background="{DynamicResource ChromeBrush}">
 
         <!-- ============ 顶部：菜单 + 工具条（尽量压扁，把空间留给表格） ============ -->
         <Border DockPanel.Dock="Top"
-                Background="{StaticResource ChromeBrush}"
-                BorderBrush="{StaticResource ChromeBorderBrush}"
+                Background="{DynamicResource ChromeBrush}"
+                BorderBrush="{DynamicResource ChromeBorderBrush}"
                 BorderThickness="0,0,0,1">
             <StackPanel>
 
                 <Menu DockPanel.Dock="Top" Padding="4,1" Background="Transparent">
                     <MenuItem Header="文件(_F)" Style="{StaticResource TopMenuItem}">
                         <MenuItem Header="打开(_O)..." InputGestureText="Ctrl+O" Click="OnOpenClick" />
+                        <MenuItem x:Name="CloseFileMenu" Header="关闭当前文件(_W)" InputGestureText="Ctrl+W" Click="OnCloseFile" />
                         <MenuItem Header="重新加载(_R)" InputGestureText="F5" Click="OnReloadClick" />
                         <Separator />
                         <MenuItem Header="复制当前单元格(_C)" InputGestureText="Ctrl+C" Click="OnCopyCellClick" />
@@ -40,6 +40,12 @@
                         <MenuItem Header="退出(_X)" InputGestureText="Alt+F4" Click="OnExitClick" />
                     </MenuItem>
                     <MenuItem Header="查看(_V)" Style="{StaticResource TopMenuItem}">
+                        <MenuItem Header="主题(_T)" x:Name="ThemeMenu">
+                            <MenuItem x:Name="MenuThemeLight" Header="浅色" IsCheckable="True" Click="OnThemeClick" />
+                            <MenuItem x:Name="MenuThemeDark" Header="深色" IsCheckable="True" Click="OnThemeClick" />
+                            <MenuItem x:Name="MenuThemeSystem" Header="跟随系统" IsCheckable="True" Click="OnThemeClick" />
+                        </MenuItem>
+                        <Separator />
                         <MenuItem x:Name="MenuRowNumbers"
                                   Header="显示行号栏(_L)"
                                   IsCheckable="True"
@@ -71,6 +77,55 @@
                     </MenuItem>
                 </Menu>
 
+                <!-- 文件标签与底部工作表标签分开，长文件名悬停可看完整路径。 -->
+                <ListBox x:Name="FileTabs" Visibility="Collapsed" SelectionChanged="OnFileSelected"
+                         Background="{DynamicResource ChromeAltBrush}" BorderThickness="0" Padding="4,0"
+                         ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                         ScrollViewer.VerticalScrollBarVisibility="Disabled">
+                    <ListBox.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Orientation="Horizontal" />
+                        </ItemsPanelTemplate>
+                    </ListBox.ItemsPanel>
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+                            <Setter Property="ToolTip" Value="{Binding FilePath}" />
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ListBoxItem">
+                                        <Border x:Name="Tab" BorderThickness="0,0,0,2" Background="Transparent"
+                                                Padding="12,4,4,2" Margin="0,0,2,0">
+                                            <ContentPresenter />
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Tab" Property="Background" Value="{DynamicResource SubtleHoverBrush}" />
+                                            </Trigger>
+                                            <Trigger Property="IsSelected" Value="True">
+                                                <Setter TargetName="Tab" Property="Background" Value="{DynamicResource AccentSubtleBrush}" />
+                                                <Setter TargetName="Tab" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                                                <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+                                                <Setter Property="FontWeight" Value="SemiBold" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="{Binding Name}" MaxWidth="205" TextTrimming="CharacterEllipsis"
+                                           VerticalAlignment="Center" />
+                                <Button Style="{StaticResource ToolButton}" Content="×" Margin="7,0,0,0" Padding="5,0"
+                                        FontSize="15" ToolTip="关闭文件" Click="OnCloseFile" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+
                 <!-- 搜索行 -->
                 <Grid Margin="6,4,6,4">
                     <Grid.ColumnDefinitions>
@@ -88,7 +143,7 @@
                                Margin="0,0,6,0"
                                VerticalAlignment="Center"
                                FontSize="{StaticResource UiFontSize}"
-                               Foreground="{StaticResource TextSecondaryBrush}" />
+                               Foreground="{DynamicResource TextSecondaryBrush}" />
 
                     <Border Grid.Column="1"
                             Width="300"
@@ -104,7 +159,7 @@
                                        Margin="9,0,0,0"
                                        VerticalAlignment="Center"
                                        FontSize="12"
-                                       Foreground="{StaticResource TextTertiaryBrush}"
+                                       Foreground="{DynamicResource TextTertiaryBrush}"
                                        IsHitTestVisible="False" />
                         </Grid>
                     </Border>
@@ -133,7 +188,7 @@
                                x:Name="SearchSummary"
                                VerticalAlignment="Center"
                                FontSize="12"
-                               Foreground="{StaticResource MutedBrush}" />
+                               Foreground="{DynamicResource MutedBrush}" />
                 </Grid>
 
                 <!-- 工具行 -->
@@ -155,17 +210,15 @@
                             Click="OnReloadClick"
                             ToolTip="F5：文件被重新导出后刷新" />
 
-                    <StackPanel Grid.Column="2"
-                                Orientation="Horizontal"
-                                HorizontalAlignment="Right"
-                                VerticalAlignment="Center">
-                        <TextBlock x:Name="FileInfoText"
-                                   Style="{StaticResource StatusText}"
-                                   Margin="0,0,10,0" />
-                        <TextBlock x:Name="LoadTimeText"
-                                   Style="{StaticResource StatusText}"
-                                   Margin="0,0,0,0" />
-                    </StackPanel>
+                    <DockPanel Grid.Column="2">
+                        <CheckBox x:Name="AutoRefresh" Foreground="{DynamicResource TextPrimaryBrush}" Content="自动刷新" IsChecked="True"
+                                  Margin="10,0" VerticalAlignment="Center"
+                                  ToolTip="自动刷新所有已打开的文件，保留工作表、选区和搜索条件" />
+                        <TextBlock DockPanel.Dock="Right" x:Name="LoadTimeText"
+                                   Style="{StaticResource StatusText}" Margin="0" />
+                        <TextBlock x:Name="FileInfoText" Style="{StaticResource StatusText}"
+                                   TextAlignment="Right" TextTrimming="CharacterEllipsis" Margin="0,0,10,0" />
+                    </DockPanel>
                 </Grid>
 
             </StackPanel>
@@ -174,8 +227,8 @@
         <!-- ============ 底部：工作表标签 ============ -->
         <Border x:Name="SheetTabBar"
                 DockPanel.Dock="Bottom"
-                Background="{StaticResource ChromeAltBrush}"
-                BorderBrush="{StaticResource ChromeBorderBrush}"
+                Background="{DynamicResource ChromeAltBrush}"
+                BorderBrush="{DynamicResource ChromeBorderBrush}"
                 BorderThickness="0,1,0,0"
                 Visibility="Collapsed">
             <ScrollViewer HorizontalScrollBarVisibility="Auto"
@@ -187,8 +240,8 @@
 
         <!-- ============ 状态栏 ============ -->
         <Border DockPanel.Dock="Bottom"
-                Background="{StaticResource ChromeBrush}"
-                BorderBrush="{StaticResource ChromeBorderBrush}"
+                Background="{DynamicResource ChromeBrush}"
+                BorderBrush="{DynamicResource ChromeBorderBrush}"
                 BorderThickness="0,1,0,0">
             <Grid Margin="8,3">
                 <Grid.ColumnDefinitions>
@@ -213,8 +266,8 @@
             <!-- 改动比对横幅（diff 模式才显示） -->
             <Border x:Name="DiffBanner"
                     DockPanel.Dock="Top"
-                    Background="{StaticResource WarningBackgroundBrush}"
-                    BorderBrush="{StaticResource WarningBorderBrush}"
+                    Background="{DynamicResource WarningBackgroundBrush}"
+                    BorderBrush="{DynamicResource WarningBorderBrush}"
                     BorderThickness="0,0,0,1"
                     Padding="10,7"
                     Visibility="Collapsed">
@@ -228,12 +281,12 @@
                         <TextBlock x:Name="DiffBannerText"
                                    FontSize="13"
                                    FontWeight="SemiBold"
-                                   Foreground="{StaticResource WarningBrush}"
+                                   Foreground="{DynamicResource WarningBrush}"
                                    Text="发现改动" />
                         <TextBlock x:Name="DiffDetailText"
                                    FontSize="11.5"
                                    Margin="0,3,0,0"
-                                   Foreground="{StaticResource MutedBrush}"
+                                   Foreground="{DynamicResource MutedBrush}"
                                    TextWrapping="Wrap" />
                     </StackPanel>
 
@@ -288,11 +341,11 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
-                    <DockPanel Grid.RowSpan="2" Background="{StaticResource ChromeBrush}">
+                    <DockPanel Grid.RowSpan="2" Background="{DynamicResource ChromeBrush}">
                         <Border x:Name="PreviewHeader"
                                 DockPanel.Dock="Top"
-                                Background="{StaticResource ChromeAltBrush}"
-                                BorderBrush="{StaticResource ChromeBorderBrush}"
+                                Background="{DynamicResource ChromeAltBrush}"
+                                BorderBrush="{DynamicResource ChromeBorderBrush}"
                                 BorderThickness="0,1,0,1"
                                 Padding="10,2">
                             <DockPanel>
@@ -300,14 +353,14 @@
                                            DockPanel.Dock="Left"
                                            FontSize="12"
                                            FontWeight="SemiBold"
-                                           Foreground="{StaticResource TextPrimaryBrush}"
+                                           Foreground="{DynamicResource TextPrimaryBrush}"
                                            VerticalAlignment="Center"
                                            Text="A1" />
                                 <TextBlock x:Name="PreviewMeta"
                                            DockPanel.Dock="Left"
                                            FontSize="12"
                                            Margin="10,0,0,0"
-                                           Foreground="{StaticResource MutedBrush}"
+                                           Foreground="{DynamicResource MutedBrush}"
                                            VerticalAlignment="Center"
                                            Text="" />
                                 <Button x:Name="BtnPreviewClose"
@@ -329,29 +382,45 @@
                                            DockPanel.Dock="Right"
                                            FontSize="11.5"
                                            Margin="0,0,10,0"
-                                           Foreground="{StaticResource WarningBrush}"
+                                           Foreground="{DynamicResource WarningBrush}"
                                            VerticalAlignment="Center"
                                            Visibility="Collapsed"
                                            Text="" />
                             </DockPanel>
                         </Border>
 
-                        <TextBox x:Name="PreviewTextBox"
-                                 Style="{StaticResource PreviewBox}"
-                                 IsReadOnly="True"
-                                 AcceptsReturn="False"
-                                 AcceptsTab="False"
-                                 TextWrapping="Wrap"
-                                 VerticalScrollBarVisibility="Auto"
-                                 HorizontalScrollBarVisibility="Disabled"
-                                 Text="" />
+                        <Grid x:Name="PreviewBody">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition x:Name="CommentColumn" Width="0" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="PreviewTextBox"
+                                     Style="{StaticResource PreviewBox}"
+                                     IsReadOnly="True"
+                                     AcceptsReturn="False"
+                                     AcceptsTab="False"
+                                     TextWrapping="Wrap"
+                                     VerticalScrollBarVisibility="Auto"
+                                     HorizontalScrollBarVisibility="Disabled"
+                                     Text="" />
+                            <Border x:Name="CommentPanel" Grid.Column="1" BorderBrush="{DynamicResource CommentBorderBrush}" BorderThickness="1,0,0,0"
+                                    Background="{DynamicResource CommentBackgroundBrush}">
+                                <DockPanel>
+                                    <TextBlock DockPanel.Dock="Top" Text="批注" Foreground="{DynamicResource CommentTitleBrush}"
+                                               FontSize="12" FontWeight="SemiBold" Margin="10,5,10,0" />
+                                    <TextBox x:Name="CommentTextBox" Style="{StaticResource PreviewBox}"
+                                             Background="Transparent" IsReadOnly="True" TextWrapping="Wrap"
+                                             VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" />
+                                </DockPanel>
+                            </Border>
+                        </Grid>
                     </DockPanel>
 
                     <!-- 收起状态：只剩这一行（不会出现被切掉一半的按钮），点一下就能再展开 -->
                     <Border x:Name="PreviewCollapsedBar"
                             Grid.RowSpan="2"
-                            Background="{StaticResource ChromeAltBrush}"
-                            BorderBrush="{StaticResource ChromeBorderBrush}"
+                            Background="{DynamicResource ChromeAltBrush}"
+                            BorderBrush="{DynamicResource ChromeBorderBrush}"
                             BorderThickness="0,1,0,1"
                             Visibility="Collapsed"
                             Cursor="Hand"
@@ -362,7 +431,7 @@
                                        DockPanel.Dock="Left"
                                        FontSize="12"
                                        FontWeight="SemiBold"
-                                       Foreground="{StaticResource TextPrimaryBrush}"
+                                       Foreground="{DynamicResource TextPrimaryBrush}"
                                        VerticalAlignment="Center"
                                        Text="—" />
                             <Button x:Name="BtnPreviewExpand"
@@ -375,7 +444,7 @@
                             <TextBlock x:Name="PreviewCollapsedText"
                                        FontSize="12"
                                        Margin="10,0,10,0"
-                                       Foreground="{StaticResource MutedBrush}"
+                                       Foreground="{DynamicResource MutedBrush}"
                                        VerticalAlignment="Center"
                                        TextTrimming="CharacterEllipsis"
                                        Text="内容预览条已收起 — 点这里或按 Ctrl+P 展开看全文" />
@@ -385,16 +454,16 @@
 
                 <Border x:Name="DropHint"
                         Grid.Row="0"
-                        Background="#CCFFFFFF"
+                        Background="{DynamicResource DropOverlayBrush}"
                         Visibility="Collapsed"
                         IsHitTestVisible="False">
-                    <Border BorderBrush="{StaticResource AccentBrush}"
+                    <Border BorderBrush="{DynamicResource AccentBrush}"
                             BorderThickness="3"
                             CornerRadius="8"
                             Margin="40">
                         <TextBlock Text="松开即可打开"
                                    FontSize="24"
-                                   Foreground="{StaticResource AccentBrush}"
+                                   Foreground="{DynamicResource AccentBrush}"
                                    HorizontalAlignment="Center"
                                    VerticalAlignment="Center" />
                     </Border>
@@ -402,14 +471,14 @@
 
                 <Border x:Name="BusyOverlay"
                         Grid.RowSpan="3"
-                        Background="#99FFFFFF"
+                        Background="{DynamicResource BusyOverlayBrush}"
                         Visibility="Collapsed"
                         IsHitTestVisible="True">
                     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
                         <TextBlock x:Name="BusyText"
                                    Text="正在打开…"
                                    FontSize="15"
-                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
                                    HorizontalAlignment="Center"
                                    TextWrapping="Wrap"
                                    MaxWidth="560" />
@@ -417,7 +486,7 @@
                                    Text=""
                                    FontSize="12"
                                    Margin="0,6,0,0"
-                                   Foreground="{StaticResource MutedBrush}"
+                                   Foreground="{DynamicResource MutedBrush}"
                                    HorizontalAlignment="Center"
                                    TextWrapping="Wrap"
                                    MaxWidth="560" />

@@ -140,7 +140,7 @@ public static class SearchService
     /// <summary>命中总数上限：到顶后停止累计（防止 "*" 这类查询把 UI 拖住），只保留行标记。</summary>
     private const int MaxCellHits = 2_000_000;
 
-    private static readonly Dictionary<string, SearchResult> Cache = new(StringComparer.Ordinal);
+    private static readonly Dictionary<(Sheet, string), SearchResult> Cache = new();
     private const int MaxCacheEntries = 8;
 
     public static SearchResult Search(
@@ -154,7 +154,8 @@ public static class SearchService
             return SearchResult.Empty;
         }
 
-        var key = CacheKey(sheet, options);
+        // 同名、同尺寸的工作表可能来自不同文件，也可能是刷新前的旧版本。
+        var key = (sheet, CacheKey(options));
         lock (Cache)
         {
             if (Cache.TryGetValue(key, out var cached))
@@ -189,8 +190,8 @@ public static class SearchService
         }
     }
 
-    private static string CacheKey(Sheet sheet, SearchOptions o) =>
-        $"{sheet.Name}\u0001{o.Query}\u0001{o.Mode}\u0001{o.CaseSensitive}\u0001{o.ColumnFrom}\u0001{o.ColumnTo}\u0001{sheet.RowCount}x{sheet.ColCount}";
+    private static string CacheKey(SearchOptions o) =>
+        $"{o.Query}\u0001{o.Mode}\u0001{o.CaseSensitive}\u0001{o.ColumnFrom}\u0001{o.ColumnTo}";
 
     private static SearchResult Scan(
         Sheet sheet,

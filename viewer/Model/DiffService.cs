@@ -252,8 +252,8 @@ public static class DiffService
             }
 
             progress?.Report($"正在比对工作表「{oldName}」…");
-            var oldSheet = WorkbookLoader.LoadSheet(oldPath, i, pool, ct);
-            var newSheet = WorkbookLoader.LoadSheet(newPath, i, pool, ct);
+            var oldSheet = WorkbookLoader.LoadSheet(oldPath, i, pool, ct, includeComments: false);
+            var newSheet = WorkbookLoader.LoadSheet(newPath, i, pool, ct, includeComments: false);
             results.Add(CompareSheets(oldSheet, newSheet, oldName));
         }
 

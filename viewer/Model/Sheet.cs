@@ -18,6 +18,7 @@ public sealed class Sheet
     private readonly List<int> _rowWidth = new(InitialRows);
     private readonly List<bool> _rowHasData = new(InitialRows);
     private readonly List<int> _lastRowWithDataByCol;
+    private Dictionary<(int Row, int Col), string>? _comments;
 
     private readonly StringPool _pool;
     private string[] _curRow = new string[16];
@@ -197,9 +198,26 @@ public sealed class Sheet
 
     // ---------------- 读取 ----------------
 
+    public int CommentCount => _comments?.Count ?? 0;
+
+    public string? GetComment(int row, int col) => _comments?.GetValueOrDefault((row, col));
+
+    // 在 Finish 裁剪完数据后补回只有批注的行列，避免为空白区域分配整列字符串。
+    internal void SetComment(int row, int col, string text)
+    {
+        if ((uint)row >= 1_048_576 || (uint)col >= 16_384 || string.IsNullOrWhiteSpace(text))
+        {
+            return;
+        }
+
+        (_comments ??= new())[(row, col)] = text;
+        RowCount = Math.Max(RowCount, row + 1);
+        ColCount = Math.Max(ColCount, col + 1);
+    }
+
     public string Get(int row, int col)
     {
-        if ((uint)col >= (uint)ColCount)
+        if ((uint)col >= (uint)ColCount || col >= _cols.Count)
         {
             return string.Empty;
         }
@@ -234,7 +252,7 @@ public sealed class Sheet
     }
 
     /// <summary>列数组只读访问，供搜索器使用以避免逐格边界检查。</summary>
-    public string[] ColumnBuffer(int col) => col >= 0 && col < ColCount ? _cols[col] : Array.Empty<string>();
+    public string[] ColumnBuffer(int col) => col >= 0 && col < ColCount && col < _cols.Count ? _cols[col] : Array.Empty<string>();
 
     /// <summary>预估常驻内存（字节），状态栏展示用。</summary>
     public long EstimateBytes()

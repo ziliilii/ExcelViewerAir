@@ -11,22 +11,22 @@
 
 ---
 
-## 同一个表只开一个窗口
+## 单窗口多文件与自动刷新
 
-第一次启动的进程会成为「主持进程」，之后每次启动都只是把「要看哪个文件」交给它，然后自己退出：
+* 双击文件、按 **Ctrl+O** 多选、拖入多个文件，或运行
+  `viewer\publish\ExcelViewer.exe "表 A.xlsx" "表 B.xlsx"`，都会在同一个窗口里打开文件。
+  顶部标签切换文件，底部标签切换当前文件的工作表。悬停在文件名上可查看完整路径。
+* 再次打开相同路径会选中已有标签并还原最小化的窗口。切换文件时保留当前工作表、选区、滚动位置和搜索词。
+* **Ctrl+Tab** 和 **Ctrl+Shift+Tab** 向后、向前切换文件。点标签上的 **×** 或按 **Ctrl+W** 关闭文件。
+  关闭最后一个标签会回到空窗口，关闭窗口退出查看器。
+* 工具栏的 **自动刷新** 默认开启，对所有已打开的文件生效。每秒在后台检查修改时间、创建时间和大小，
+  发现变化且连续两次检查一致后重新读取。正常保存后通常约 1–2 秒开始刷新，另加文件读取时间。
+  取消勾选可暂停自动刷新，**F5** 随时手动刷新当前文件。
+* 刷新时按名称找回工作表，已删除的工作表回退到首张。文件被占用、暂时消失或解析失败时保留上次内容，
+  在工具栏显示失败状态，稍后自动重试。只读取已保存到磁盘的内容。
 
-* **同一个表再打开一次**（双击 / 右键 / `ExcelViewer.cmd` / 命令行都算）→ 不重新加载、不开新窗口，
-  直接把已有的那一扇提到前台；窗口最小化了会先还原。判断「同一个表」比的是完整路径
-  （不分大小写，`test\..\test\Item.xlsx` 这种绕一圈的写法也认）。
-* **不同的表** → 还是各开一个窗口，一表一窗。
-* **不带文件空跑**（双击 exe、或先开启动器再拖文件）→ 定位到最近用过的那个窗口，不再叠一个空窗口；
-  启动时就已经有的空窗口会被直接用来显示接下来打开的表。
-* **`--diff` / `--diff-svn` 与自检探针不参与**：改动比对是一次性的比对进程 ——
-  svn 和 TortoiseSVN 会等外部 diff 程序退出，转手给常驻进程会让它们以为比对瞬间就结束了。
-* 窗口都活在主持进程里：**关掉最后一个窗口才会退出查看器**。
-* 命名管道被系统拒绝时（受限沙箱、跨权限启动等少见情况）会退回以前的行为：各开各的进程，功能不受影响。
-
-实现是「命名互斥体选主持进程 + 命名管道转交请求」，见 `viewer/SingleInstance.cs` 与 `viewer/ViewerWindows.cs`。
+普通启动通过命名互斥体和命名管道转交文件列表。若跨权限等原因导致管道不可用，则在新进程中打开。
+命令行 `--diff`、`--diff-svn` 和自检仍独立运行，以便 SVN 等待比对结束。
 
 ---
 
@@ -154,9 +154,14 @@ WPS/Excel 打开配表慢，主要慢在「一次性把整个工作簿全部解�
 
 ## 功能
 
-* **只读**：查看时不写任何东西回原文件，也不往用户目录写配置。
-* **同一个表只开一个窗口**：重复打开同一个文件只把已有窗口提到前台（最小化会还原），不再叠窗口；
-  不同的表还是各开一个窗口（详见上文「同一个表只开一个窗口」）。
+* **只读**：查看时不修改原始表格。
+* **界面主题**：在「查看 → 主题」选择「浅色」「深色」或「跟随系统」，立即生效。
+  首次启动跟随 Windows 的应用颜色模式。选择会保存到 `%LOCALAPPDATA%\ExcelViewer\theme.txt`，
+  下次启动自动恢复。设置 `EXCELVIEWER_WORKSPACE` 时，主题偏好也随工作区存放。
+* **单窗口多文件与自动刷新**：支持批量打开、标签切换、重复路径定位和保存后自动刷新。
+* **批注和备注**：有批注的单元格右上角显示红色三角。悬停可快速预览，选中后在底部右侧查看完整批注和回复。
+  仅有批注的空白单元格也会显示，文件保存后随正文一起刷新。复制单元格、搜索和差异比对仍按原值处理。
+  支持 xlsx / xlsm 的备注和讨论、xlsb 备注及 Excel 97–2003（BIFF8）格式的 xls 备注。
 * **内容预览条（默认展开）**：配表里有些说明列是几千字的 JSON / 多行文案，格子宽度装不下。
   底部常驻一条 Excel 风格的预览条，**选中哪个格子就显示它的完整内容**：自动换行 + 纵向滚动，
   可以直接选中或用「复制」取原文；标题栏给出「N 字符 · M 行」和所在位置。
@@ -185,7 +190,9 @@ WPS/Excel 打开配表慢，主要慢在「一次性把整个工作簿全部解�
 
 | 按键 | 作用 |
 | --- | --- |
-| `Ctrl+O` / `F5` | 打开文件 / 重新加载当前文件（重新导出后可刷新） |
+| `Ctrl+O` / `F5` | 多选打开文件 / 手动刷新当前文件 |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | 下一个文件 / 上一个文件 |
+| `Ctrl+W` | 关闭当前文件标签 |
 | `Ctrl+F` | 定位到搜索框 |
 | `回车` / `F3` | 下一个命中 |
 | `Shift+F3` | 上一个命中 |
@@ -211,11 +218,12 @@ excel2csv/
 │  ├─ app.ico                       应用图标（exe / 任务栏 / 标题栏）
 │  ├─ App.xaml.cs                   启动：一次性入口 / 单实例选举 / 请求分发
 │  ├─ SingleInstance.cs             单实例：命名互斥体 + 命名管道，路径归一，请求编解码
-│  ├─ ViewerWindows.cs              去重规则：同一个表落到同一扇窗口、空窗口复用、最近窗口
+│  ├─ WorkbookTab.cs                文件标签状态、变化检测与后台加载
 │  ├─ WindowFocus.cs                把窗口提到前台（前台锁 / 还原最小化 / 闪任务栏）
 │  ├─ DedupSelfTest.cs              --dedup-selftest：路径归一 / 参数解析 / 管道端到端 / 落点规则
 │  ├─ Chrome.cs                     外壳外观：Win11 圆角（云母默认关，见下方「已修的坑」）
-│  ├─ Styles.xaml                   外壳设计令牌与控件模板（Fluent 浅色）
+│  ├─ Styles.xaml / Dark.xaml       控件模板与浅色、深色配色
+│  ├─ MainWindow.Theme.cs           主题切换、系统颜色通知和用户偏好
 │  ├─ Model/                        数据模型：字符串池、列式 Sheet、加载器、表头识别、改动比对
 │  ├─ Controls/                     自绘虚拟化表格、布局模型、文本绘制、配色
 │  ├─ Search/                       全表搜索
@@ -227,7 +235,7 @@ excel2csv/
 └─ tools/
    ├─ launch.ps1                    启动器逻辑（中文提示放这里）
    ├─ install-open-with.ps1          写注册表 + 打开默认应用设置页
-   ├─ dedup-smoke.ps1                真机验证：重复打开同一表只留一个窗口、并抢到前台
+   ├─ dedup-smoke.ps1                真机验证：不同文件共用一个窗口，重复打开定位已有标签
    ├─ Shot.csproj / Program.cs       窗口截图 / 图片放大（独立小程序）
    ├─ make_app_icon.ps1              AI 原图 → 去背景 / 留安全区 / 打多尺寸 .ico
    └─ make_diff_fixture.py           造一份「改过几处」的测试数据
@@ -269,13 +277,18 @@ dotnet build viewer\ExcelViewer.csproj -c Release
 dotnet publish viewer\ExcelViewer.csproj -c Release -o viewer\publish
 ```
 
-依赖：.NET 10 SDK + .NET 10 桌面运行时（本机已装）。发布物是**框架依赖**的独立 exe，
-换机器需要装 .NET 10 Desktop Runtime；本机直接可用。
+构建需要 .NET 10 SDK。Release 发布默认生成 **Windows x64 自包含单文件**，
+只需复制 `viewer\publish\ExcelViewer.exe`，无需随附 DLL 或另装 .NET 桌面运行时。
+启动时程序会自动将内置原生库释放到用户临时目录。
 
-> 关于离线：这台机器访问 nuget.org 会 SSL 失败，所以 `NuGet.config` 指向本地缓存。
-> `ExcelViewer.csproj` 里还把 apphost 指向了 SDK 自带的 packs 目录
-> （NuGet 缓存里没有 10.x 的 `Microsoft.NETCore.App.Host.win-x64`），
-> 这样 publish 不需要联网。
+项目的 `NuGet.config` 使用本地缓存。首次发布若缺少运行时包，可从 NuGet 还原并发布。
+
+```powershell
+dotnet publish viewer\ExcelViewer.csproj -c Release -o viewer\publish --source https://api.nuget.org/v3/index.json
+```
+
+旧版 XLS 的复合文档由 [OpenMcdf 3.4.0](https://github.com/openmcdf/openmcdf/tree/687fae7286167035a2a1f2c7ab39720679a187a5) 读取。
+该组件按 [MPL-2.0](https://www.mozilla.org/MPL/2.0/) 授权，已随单文件打包。
 
 ## 自检与基准（改代码后用来自证没坏）
 
@@ -295,6 +308,9 @@ $exe = 'viewer\publish\ExcelViewer.exe'
 # （打印里含 FreezeRows/Cols：确认 Excel 的冻结窗格被认出来、并作用到了表格上）
 & $exe --probe 某个表.xlsx --png-window=整窗.png --png=表格.png
 
+# 批注回归测试（测试脚本需要 Python 和 openpyxl）
+python tools\comments-smoke.py
+
 # 预览条两种状态各渲染一张（不加参数时就是默认的展开状态）
 & $exe --probe 某个表.xlsx --preview      --png-window=预览条展开.png
 & $exe --probe 某个表.xlsx --preview-off  --png-window=预览条收起.png
@@ -306,12 +322,12 @@ $exe = 'viewer\publish\ExcelViewer.exe'
 # 注意：它会往 %LOCALAPPDATA%\ExcelViewer\svn-diff 写临时副本，沙箱里跑请先设 EXCELVIEWER_WORKSPACE
 & $exe --diff-selftest
 
-# 去重自检：路径归一 / 命令行解析 / 请求编码 / 命名管道端到端 / 窗口落点规则
+# 去重自检：路径归一 / 命令行解析 / 请求编码 / 命名管道端到端 / 多文件切换 / 三种主题 / 自动刷新与失败恢复
 # 注意：它要真的建命名互斥体和命名管道；禁止命名管道的受限沙箱里，管道那几项会报失败
 & $exe --dedup-selftest
 
 # 去重真机验证（会真的弹窗口，跑完只关掉自己启动的那几个进程）：
-# 重复打开同一个表只留一个窗口、最小化后能还原、换一个表才多窗口、空跑不多出空窗口
+# 重复打开同一个表只留一个窗口、最小化后能还原、换一个表仍共用窗口、空跑不多出空窗口
 pwsh -File tools\dedup-smoke.ps1
 
 # 改动比对：无界面输出 JSON（退出码 1 = 有改动）与改动清单

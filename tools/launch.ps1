@@ -5,6 +5,7 @@
 # Called by ExcelViewer.cmd with the file to open (optional).
 
 param([string]$File = '')
+$files = @($File) + $args
 
 $ErrorActionPreference = 'Stop'
 
@@ -25,5 +26,6 @@ if (-not (Test-Path -LiteralPath $exe)) {
 if ([string]::IsNullOrWhiteSpace($File)) {
     Start-Process -FilePath $exe
 } else {
-    Start-Process -FilePath $exe -ArgumentList @($File)
+    $quoted = foreach ($path in $files) { '"' + $path + '"' }
+    Start-Process -FilePath $exe -ArgumentList $quoted
 }
