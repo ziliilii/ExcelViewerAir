@@ -20,6 +20,35 @@ public sealed class Sheet
     private readonly List<int> _lastRowWithDataByCol;
     private Dictionary<(int Row, int Col), string>? _comments;
 
+    internal readonly record struct Formula(string? Text, string? Cached)
+    {
+        public string Display(bool showFormula) =>
+            (showFormula || string.IsNullOrEmpty(Cached) ? Text : Cached) ?? Cached ?? "（公式无法解析）";
+    }
+
+    private Dictionary<(int Row, int Col), Formula>? _formulas;
+    private readonly Dictionary<int, int> _formulaRows = new();
+    internal int FormulaRowLimit(int col) => _formulaRows.GetValueOrDefault(col);
+    internal int FormulaCount => _formulas?.Count ?? 0;
+    internal Formula? GetFormula(int row, int col) =>
+        _formulas != null && _formulas.TryGetValue((row, col), out var formula) ? formula : null;
+
+    internal void SetFormula(int row, int col, string? expression, string? cached)
+    {
+        if ((uint)row >= 1_048_576 || (uint)col >= 16_384)
+        {
+            return;
+        }
+
+        var text = string.IsNullOrEmpty(expression) ? null
+            : _pool.Intern(expression.StartsWith('=') ? expression : "=" + expression);
+        (_formulas ??= new())[(row, col)] = new(text, cached);
+        _formulaRows[col] = Math.Max(row + 1, FormulaRowLimit(col));
+        // ExcelDataReader 会把没有缓存的公式当空值，尾部的整行、整列可能已被裁掉。
+        RowCount = Math.Max(RowCount, row + 1);
+        ColCount = Math.Max(ColCount, col + 1);
+    }
+
     // 保留 Excel 中的手动换行，搜索、区域复制和差异比对仍使用原有单行值。
     private Dictionary<(int Row, int Col), string>? _multiline;
 
@@ -29,8 +58,14 @@ public sealed class Sheet
         AddCell(DisplayWidth.Flatten(value));
     }
 
-    internal string GetDisplayText(int row, int col) =>
+    internal string GetValueText(int row, int col) =>
         _multiline?.GetValueOrDefault((row, col)) ?? Get(row, col);
+
+    internal string GetDisplayText(int row, int col, bool showFormulas = false) =>
+        GetFormula(row, col)?.Display(showFormulas) ?? GetValueText(row, col);
+
+    internal string GetFlatText(int row, int col, bool showFormulas) =>
+        GetFormula(row, col) is { } f ? DisplayWidth.Flatten(f.Display(showFormulas)) : Get(row, col);
 
     private readonly StringPool _pool;
     private string[] _curRow = new string[16];

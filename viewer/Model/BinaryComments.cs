@@ -6,8 +6,8 @@ using OpenMcdf;
 
 namespace ExcelViewer.Model;
 
-/// <summary>只解析 XLSB 与 BIFF8 中的工作表定位信息和批注记录，表格正文仍由 ExcelDataReader 读取。</summary>
-internal static class BinaryComments
+/// <summary>补读 XLSB 与 BIFF8 中的批注和公式，表格正文仍由 ExcelDataReader 读取。</summary>
+internal static partial class BinaryComments
 {
     public static string? SheetId(ZipArchiveEntry entry, string? name, int index, CancellationToken ct)
     {
@@ -119,6 +119,10 @@ internal static class BinaryComments
             else if (kind == 0x000A && --nested <= 0) // EOF
             {
                 break;
+            }
+            else if (nested == 1 && kind == 0x0006 && size >= 22) // Formula
+            {
+                ReadXlsFormula(reader.ReadBytes(size), sheet);
             }
             else if (nested == 1 && kind == 0x005D && size >= 8) // Obj / FtCmo
             {

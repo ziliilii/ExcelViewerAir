@@ -214,6 +214,9 @@
                         <CheckBox x:Name="AutoRefresh" Foreground="{DynamicResource TextPrimaryBrush}" Content="自动刷新" IsChecked="True"
                                   Margin="10,0" VerticalAlignment="Center"
                                   ToolTip="自动刷新所有已打开的文件，保留工作表、行高、列宽、选区和搜索条件" />
+                        <CheckBox x:Name="ShowFormulas" Foreground="{DynamicResource TextPrimaryBrush}" Content="显示公式"
+                                  Margin="4,0,10,0" VerticalAlignment="Center" Click="OnToggleFormulas"
+                                  ToolTip="切换公式原文与文件保存的结果（Ctrl+&#96;）。绿色左上角表示公式，红色右上角表示批注。" />
                         <TextBlock DockPanel.Dock="Right" x:Name="LoadTimeText"
                                    Style="{StaticResource StatusText}" Margin="0" />
                         <TextBlock x:Name="FileInfoText" Style="{StaticResource StatusText}"
@@ -392,6 +395,7 @@
                         <Grid x:Name="PreviewBody">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
+                                <ColumnDefinition x:Name="FormulaColumn" Width="0" />
                                 <ColumnDefinition x:Name="CommentColumn" Width="0" />
                             </Grid.ColumnDefinitions>
                             <TextBox x:Name="PreviewTextBox"
@@ -403,7 +407,23 @@
                                      VerticalScrollBarVisibility="Auto"
                                      HorizontalScrollBarVisibility="Disabled"
                                      Text="" />
-                            <Border x:Name="CommentPanel" Grid.Column="1" BorderBrush="{DynamicResource CommentBorderBrush}" BorderThickness="1,0,0,0"
+                            <Border x:Name="FormulaPanel" Grid.Column="1" Visibility="Collapsed"
+                                    BorderBrush="{DynamicResource ChromeBorderBrush}" BorderThickness="1,0,0,0"
+                                    Background="{DynamicResource ChromeAltBrush}">
+                                <DockPanel>
+                                    <DockPanel DockPanel.Dock="Top" Margin="10,4,6,0">
+                                        <Button x:Name="CopyFormulaButton" DockPanel.Dock="Right" Style="{StaticResource ToolButton}"
+                                                Content="复制公式" Padding="7,1" Click="OnCopyFormula"
+                                                ToolTip="复制完整公式，包括开头的等号" />
+                                        <TextBlock Text="公式" Foreground="{DynamicResource AccentBrush}" FontSize="12"
+                                                   FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    </DockPanel>
+                                    <TextBox x:Name="FormulaTextBox" Style="{StaticResource PreviewBox}" IsReadOnly="True"
+                                             Background="Transparent" TextWrapping="Wrap"
+                                             VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" />
+                                </DockPanel>
+                            </Border>
+                            <Border x:Name="CommentPanel" Grid.Column="2" BorderBrush="{DynamicResource CommentBorderBrush}" BorderThickness="1,0,0,0"
                                     Background="{DynamicResource CommentBackgroundBrush}">
                                 <DockPanel>
                                     <TextBlock DockPanel.Dock="Top" Text="批注" Foreground="{DynamicResource CommentTitleBrush}"

@@ -57,7 +57,8 @@ public sealed class ExcelGrid : FrameworkElement
     private int _badgeCol = -1;
     private string _badgeText = string.Empty;
     private bool _suspendScrollSync;
-    private static readonly Geometry CommentCorner = CreateCommentCorner();
+    private static readonly Geometry CommentCorner = CreateCorner("M -7,0 L 0,0 L 0,7 Z");
+    private static readonly Geometry FormulaCorner = CreateCorner("M 0,0 L 7,0 L 0,7 Z");
     private readonly DispatcherTimer _commentDelay = new() { Interval = TimeSpan.FromMilliseconds(350) };
     private readonly ToolTip _commentTip = new()
     {
@@ -151,6 +152,23 @@ public sealed class ExcelGrid : FrameworkElement
             _fitVersion++;
             _model.AutoFitColumns();
             RefreshGeometry();
+        }
+    }
+
+    public bool ShowFormulas
+    {
+        get => _model.ShowFormulas;
+        set
+        {
+            if (value == _model.ShowFormulas)
+            {
+                return;
+            }
+            _model.ShowFormulas = value;
+            _fitVersion++;
+            _model.AutoFitColumns();
+            RefreshGeometry();
+            KeepActiveCellVisible();
         }
     }
 
@@ -595,6 +613,12 @@ public sealed class ExcelGrid : FrameworkElement
 
             for (var c = firstCol; c <= lastCol; c++)
             {
+                if (sheet.GetFormula(r, c) != null)
+                {
+                    dc.PushTransform(new TranslateTransform(Math.Round(ColLeft(c)) + 1, Math.Round(y) + 1));
+                    dc.DrawGeometry(_theme.FormulaMarker, null, FormulaCorner);
+                    dc.Pop();
+                }
                 if (sheet.GetComment(r, c) != null)
                 {
                     var right = ColLeft(c) + _model.GetColumnWidth(c);
@@ -603,7 +627,7 @@ public sealed class ExcelGrid : FrameworkElement
                     dc.Pop();
                 }
 
-                var value = sheet.GetDisplayText(r, c);
+                var value = sheet.GetDisplayText(r, c, ShowFormulas);
                 if (value.Length == 0)
                 {
                     continue;
@@ -846,9 +870,9 @@ public sealed class ExcelGrid : FrameworkElement
 
     // ---------------- 鼠标交互 ----------------
 
-    private static Geometry CreateCommentCorner()
+    private static Geometry CreateCorner(string path)
     {
-        var corner = Geometry.Parse("M -7,0 L 0,0 L 0,7 Z");
+        var corner = Geometry.Parse(path);
         corner.Freeze();
         return corner;
     }
@@ -1322,7 +1346,7 @@ public sealed class ExcelGrid : FrameworkElement
         var height = GridModel.DefaultRowHeight;
         for (var c = 0; c < sheet.ColCount; c++)
         {
-            var value = sheet.GetDisplayText(row, c);
+            var value = sheet.GetDisplayText(row, c, ShowFormulas);
             if (value.Length > 0)
             {
                 var width = _model.GetColumnWidth(c) - 2 * TextPadding(row);
@@ -1405,7 +1429,7 @@ public sealed class ExcelGrid : FrameworkElement
     public string GetActiveCellText()
     {
         var sheet = Sheet;
-        return sheet is null ? string.Empty : sheet.GetDisplayText(_activeRow, _activeCol);
+        return sheet is null ? string.Empty : sheet.GetDisplayText(_activeRow, _activeCol, ShowFormulas);
     }
 
     private void CopySelectionToClipboard()
@@ -1431,7 +1455,7 @@ public sealed class ExcelGrid : FrameworkElement
                     sb.Append('\t');
                 }
 
-                sb.Append(sheet.Get(r, c));
+                sb.Append(sheet.GetFlatText(r, c, ShowFormulas));
             }
 
             if (r < r1)

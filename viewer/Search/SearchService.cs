@@ -20,6 +20,8 @@ public sealed class SearchOptions
 
     public bool CaseSensitive { get; init; }
 
+    public bool ShowFormulas { get; init; }
+
     /// <summary>限定列范围（含）。null 表示不限。</summary>
     public int? ColumnFrom { get; init; }
 
@@ -191,7 +193,7 @@ public static class SearchService
     }
 
     private static string CacheKey(SearchOptions o) =>
-        $"{o.Query}\u0001{o.Mode}\u0001{o.CaseSensitive}\u0001{o.ColumnFrom}\u0001{o.ColumnTo}";
+        $"{o.Query}\u0001{o.Mode}\u0001{o.CaseSensitive}\u0001{o.ShowFormulas}\u0001{o.ColumnFrom}\u0001{o.ColumnTo}";
 
     private static SearchResult Scan(
         Sheet sheet,
@@ -224,6 +226,8 @@ public static class SearchService
         {
             var col = sheet.ColumnBuffer(c);
             var limit = Math.Min(rows, col.Length);
+            var formulaRows = sheet.FormulaRowLimit(c);
+            limit = Math.Max(limit, formulaRows);
             for (var r = 0; r < limit; r++)
             {
                 // 每 256 格检查一次取消：兼顾响应速度与循环开销
@@ -232,7 +236,7 @@ public static class SearchService
                     break;
                 }
 
-                var v = col[r];
+                var v = r < formulaRows ? sheet.GetFlatText(r, c, options.ShowFormulas) : col[r];
                 if (v is null || v.Length == 0)
                 {
                     continue;
@@ -308,7 +312,7 @@ public static class SearchService
         var to = Math.Min(sheet.ColCount - 1, o.ColumnTo ?? (sheet.ColCount - 1));
         for (var c = from; c <= to && list.Count < maxCols; c++)
         {
-            var v = sheet.Get(row, c);
+            var v = sheet.GetFlatText(row, c, o.ShowFormulas);
             if (v.Length == 0)
             {
                 continue;

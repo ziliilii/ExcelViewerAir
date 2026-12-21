@@ -23,6 +23,7 @@ internal sealed class GridTheme(bool dark)
     public readonly Brush MutedText = Frozen(dark ? "#A7B1BF" : "#999999");
     public readonly Brush MatchHighlight = Frozen(dark ? "#73551A" : "#FFE96B");
     public readonly Brush ActiveMatchBorder = Frozen(dark ? "#FBC65B" : "#E8A33D");
+    public readonly Brush FormulaMarker = Frozen(dark ? "#53D7AA" : "#00855B");
     public readonly Brush CommentMarker = Frozen(dark ? "#FF7474" : "#B22222");
 
     private static Brush Frozen(string hex)

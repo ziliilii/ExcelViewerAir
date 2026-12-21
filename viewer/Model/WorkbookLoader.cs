@@ -148,7 +148,26 @@ public static partial class WorkbookLoader
             }
             if (sheet != null)
             {
-                ReadComments(zip, link.Target, links.Values, sheet, ct);
+                try
+                {
+                    ReadComments(zip, link.Target, links.Values, sheet, ct);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)
+                {
+                    // 单独的批注部件损坏不应影响工作表中的公式。
+                    Debug.WriteLine(ex);
+                }
+                if (FindEntry(zip, link.Target) is { } part)
+                {
+                    if (binary)
+                    {
+                        BinaryComments.ReadXlsbFormulas(part, sheet, ct);
+                    }
+                    else
+                    {
+                        ReadFormulas(part, sheet, ct);
+                    }
+                }
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException && ex is not OutOfMemoryException)

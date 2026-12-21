@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <AssemblyName>ExcelViewer</AssemblyName>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <RootNamespace>ExcelViewer</RootNamespace>
 
     <!-- 应用图标：exe / 任务栏 / 窗口标题栏都用它。

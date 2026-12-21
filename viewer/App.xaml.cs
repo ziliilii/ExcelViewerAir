@@ -417,6 +417,11 @@ internal static class MainProbe
             Console.WriteLine($"改动比对明细           = {window.DiffDetailText.Text}");
         }
 
+        if (args.Contains("--show-formulas"))
+        {
+            window.ShowFormulas.IsChecked = true;
+            window.ShowFormulas.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        }
         var cellArg = args.FirstOrDefault(a => a.StartsWith("--cell=", StringComparison.OrdinalIgnoreCase))?[7..];        if (cellArg is not null)
         {
             var parts = cellArg.Split(',', 2);
@@ -439,6 +444,8 @@ internal static class MainProbe
 
             toggle.Invoke(window, new object[] { open });
             Pump(300);
+            Console.WriteLine($"公式数量={grid.Sheet?.FormulaCount} 当前公式={window.FormulaTextBox.Text} 可复制={window.CopyFormulaButton.IsEnabled}");
+            Console.WriteLine($"当前显示={grid.GetActiveCellText()} 预览={window.PreviewTextBox.Text}");
             Console.WriteLine($"预览条: 展开={Field(window, "_previewPaneOpen")} 行高={window.PreviewRow.Height} "
                 + $"地址={window.PreviewAddress.Text} 概要={window.PreviewMeta.Text} "
                 + $"正文长度={window.PreviewTextBox.Text.Length} 提示={window.PreviewWarn.Visibility} "

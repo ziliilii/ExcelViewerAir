@@ -392,7 +392,7 @@ public partial class MainWindow
         var cts = new CancellationTokenSource();
         _searchCts = cts;
 
-        var options = new SearchOptions { Query = query };
+        var options = new SearchOptions { Query = query, ShowFormulas = Grid.ShowFormulas };
         SearchSummary.Text = "搜索中…";
 
         // 搜索在后台线程跑，UI 不卡；同一查询有缓存，回车/上下条不会再扫一遍
@@ -672,6 +672,14 @@ public partial class MainWindow
 
     // ================= 视图 =================
 
+    private void OnToggleFormulas(object sender, RoutedEventArgs e)
+    {
+        Grid.ShowFormulas = ShowFormulas.IsChecked == true;
+        UpdatePreview();
+        RunSearch(jumpToFirst: false);
+        Grid.Focus();
+    }
+
     private void OnToggleRowNumbers(object sender, RoutedEventArgs e)
     {
         Grid.ShowRowNumbers = MenuRowNumbers.IsChecked;
@@ -866,27 +874,36 @@ public partial class MainWindow
 
     private void OnPreviewCollapsedClick(object sender, MouseButtonEventArgs e) => AppPreviewPane(true);
 
+    private void OnCopyFormula(object sender, RoutedEventArgs e)
+    {
+        if (_sheet?.GetFormula(Grid.ActiveRow, Grid.ActiveCol)?.Text is { } text)
+        {
+            CopyPreviewText(text);
+        }
+    }
+
     private void OnPreviewCopy(object sender, RoutedEventArgs e)
     {
-        var sheet = _sheet;
-        if (sheet is null)
+        if (_sheet is { } sheet)
+        {
+            var formula = sheet.GetFormula(Grid.ActiveRow, Grid.ActiveCol);
+            CopyPreviewText(formula.HasValue ? formula.Value.Cached : sheet.GetValueText(Grid.ActiveRow, Grid.ActiveCol));
+        }
+    }
+
+    private void CopyPreviewText(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
         {
             return;
         }
-
-        var text = Grid.GetActiveCellText();
-        if (text.Length == 0)
-        {
-            return;
-        }
-
         try
         {
             Clipboard.SetText(text);
         }
-        catch (Exception)
+        catch (System.Runtime.InteropServices.ExternalException)
         {
-            // 剪贴板被别的程序占用时静默跳过，只读查看器不为此弹窗
+            StatusHint.Text = "剪贴板正忙，请重试";
         }
     }
 
@@ -898,6 +915,18 @@ public partial class MainWindow
     private void UpdatePreview()
     {
         var sheet = _sheet;
+        var formula = sheet?.GetFormula(Grid.ActiveRow, Grid.ActiveCol);
+        FormulaPanel.Visibility = formula == null ? Visibility.Collapsed : Visibility.Visible;
+        FormulaColumn.Width = formula == null ? new GridLength(0) : new GridLength(1.5, GridUnitType.Star);
+        FormulaTextBox.Text = formula == null ? "" : formula.Value.Text ?? "当前格式的公式无法还原";
+        CopyFormulaButton.IsEnabled = formula?.Text != null;
+        BtnPreviewCopy.Content = formula == null ? "复制" : "复制结果";
+        BtnPreviewCopy.ToolTip = formula == null ? "复制这个格子的完整内容" : "复制文件中保存的计算结果";
+        BtnPreviewCopy.IsEnabled = formula == null || !string.IsNullOrEmpty(formula.Value.Cached);
+        if (formula != null)
+        {
+            FormulaTextBox.ScrollToHome();
+        }
         var comment = sheet?.GetComment(Grid.ActiveRow, Grid.ActiveCol);
         CommentPanel.Visibility = comment == null ? Visibility.Collapsed : Visibility.Visible;
         CommentColumn.Width = comment == null ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
@@ -916,11 +945,16 @@ public partial class MainWindow
         {
             var collapsedRow = Grid.ActiveRow;
             var collapsedCol = Grid.ActiveCol;
-            var collapsedText = sheet.Get(collapsedRow, collapsedCol);
+            var collapsedText = sheet.GetDisplayText(collapsedRow, collapsedCol, Grid.ShowFormulas);
             PreviewCollapsedAddress.Text = $"{ExcelGrid.ColumnName(collapsedCol)}{collapsedRow + 1}";
             PreviewCollapsedText.Text = collapsedText.Length == 0
                 ? "（空单元格）"
                 : OneLineSummary(collapsedText);
+            if (formula != null)
+            {
+                var label = formula.Value.Cached == null ? "公式 · 无缓存结果" : "公式";
+                PreviewCollapsedText.Text = $"[{label}] {PreviewCollapsedText.Text}";
+            }
             if (comment != null)
             {
                 PreviewCollapsedText.Text = $"[批注] {OneLineSummary(comment)}  ·  {PreviewCollapsedText.Text}";
@@ -943,10 +977,17 @@ public partial class MainWindow
 
         var row = Grid.ActiveRow;
         var col = Grid.ActiveCol;
-        var text = sheet.GetDisplayText(row, col);
+        var text = formula is { } f ? f.Cached switch
+        {
+            null => "文件中没有缓存结果，请用 Excel 重新计算并保存。",
+            "" => "（结果为空字符串）",
+            _ => f.Cached,
+        } : sheet.GetValueText(row, col);
 
         PreviewAddress.Text = $"{ExcelGrid.ColumnName(col)}{row + 1}";
-        PreviewMeta.Text = text.Length == 0
+        PreviewMeta.Text = formula != null
+            ? (formula.Value.Cached == null ? "无缓存结果" : "缓存结果 · 未重新计算")
+            : text.Length == 0
             ? "（空单元格）"
             : $"{text.Length:N0} 字符 · {LineCount(text):N0} 行 · 第 {row + 1} 行 {ExcelGrid.ColumnName(col)} 列";
 
@@ -1204,6 +1245,7 @@ public partial class MainWindow
             "Ctrl+C        复制选中单元格\n" +
             "Ctrl+ +/-     放大 / 缩小字号\n" +
             "Ctrl+P        收起 / 展开内容预览条\n" +
+            "Ctrl+`        显示公式 / 显示缓存结果（绿色左上角标记公式）\n" +
             "Esc           清除搜索\n\n" +
             "拖动列标右边界或行号下边界调整尺寸，双击边界自动适配。\n" +
             "拉高行后文字自动换行，刷新时保留已调整的尺寸。\n\n" +
@@ -1276,6 +1318,12 @@ public partial class MainWindow
         else if (e.Key == Key.F5)
         {
             OnReloadClick(this, new RoutedEventArgs());
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Oem3 && ctrl)
+        {
+            ShowFormulas.IsChecked = ShowFormulas.IsChecked != true;
+            OnToggleFormulas(this, e);
             e.Handled = true;
         }
         else if (e.Key == Key.P && ctrl)

@@ -28,6 +28,7 @@ public sealed class GridModel
     private bool _showRowNumbers = true;
 
     public Sheet? Sheet => _sheet;
+    public bool ShowFormulas { get; internal set; }
 
     /// <summary>识别出的表头行（-1 表示没有），列宽自适应时保证它被采样到。</summary>
     public int HeaderRowIndex { get; set; } = -1;
@@ -129,7 +130,7 @@ public sealed class GridModel
     {
         double Measure(int row)
         {
-            var value = _sheet!.GetDisplayText(row, col);
+            var value = _sheet!.GetDisplayText(row, col, ShowFormulas);
             if (value.Length == 0)
             {
                 return 0;
