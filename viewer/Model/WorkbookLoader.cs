@@ -266,10 +266,20 @@ public static partial class WorkbookLoader
 
                 // 日期列整体是 DateTime，混排列要逐格判类型，这里只做一次 GetFieldType
                 var type = reader.GetFieldType(c);
-                var text = type == typeof(DateTime)
-                    ? FormatDate(reader.GetDateTime(c))
-                    : FormatValue(reader.GetValue(c), out _);
-                sheet.AddCell(text);
+                if (type == typeof(DateTime))
+                {
+                    sheet.AddCell(FormatDate(reader.GetDateTime(c)));
+                    continue;
+                }
+                var value = reader.GetValue(c);
+                if (value is string raw && raw.AsSpan().ContainsAny('\r', '\n'))
+                {
+                    sheet.AddMultilineCell(raw.Trim());
+                }
+                else
+                {
+                    sheet.AddCell(FormatValue(value, out _));
+                }
             }
 
             sheet.EndRow();

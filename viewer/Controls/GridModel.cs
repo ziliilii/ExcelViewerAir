@@ -2,23 +2,29 @@ using ExcelViewer.Model;
 
 namespace ExcelViewer.Controls;
 
-/// <summary>
-/// 表格布局模型：负责列宽、行高、视口坐标换算。
-///
-/// 设计要点：行高固定、列宽存累积数组，任何 (行,列) 到像素的换算都是 O(log n) 或 O(1)，
-/// 因此滚动到第 3 万行和第 3 行的开销完全一致 —— 这是自绘虚拟化表格相对 DataGrid/WPS 的核心优势。
-/// </summary>
+/// <summary>只保存用户调整过的尺寸，按文件和工作表隔离，不引用工作表数据。</summary>
+internal sealed class SheetSizes
+{
+    public Dictionary<int, double> Columns { get; } = new();
+    public Dictionary<int, double> Rows { get; } = new();
+}
+
+/// <summary>列宽用累积数组，行高按默认值加上手动调整的差值计算。</summary>
 public sealed class GridModel
 {
     public const double DefaultRowHeight = 22.0;
+    public const double MinRowHeight = 12.0;
     public const double MinColumnWidth = 36.0;
-    public const double MaxColumnWidth = 520.0;
+    public const double MaxAutoColumnWidth = 520.0;
     public const double CellPaddingX = 6.0;
     public const double RowNumberGutterWidth = 56.0;
 
     private double[] _colWidths = Array.Empty<double>();
     private double[] _colOffsets = Array.Empty<double>(); // 长度 = 列数 + 1，最后一项是总宽
     private Sheet? _sheet;
+    internal SheetSizes Sizes { get; private set; } = new();
+    // 首次调整行高时才建树状数组。拖动时只更新 O(log n) 个节点，不重算后面几十万行。
+    private double[]? _rowDeltas;
     private bool _showRowNumbers = true;
 
     public Sheet? Sheet => _sheet;
@@ -33,10 +39,10 @@ public sealed class GridModel
     public int FreezeCols { get; private set; }
 
     /// <summary>冻结行占的高度。</summary>
-    public double FrozenRowsHeight => FreezeRows * RowHeight;
+    public double FrozenRowsHeight => RowOffset(FreezeRows);
 
     /// <summary>冻结列占的宽度（不含行号栏）。</summary>
-    public double FrozenColsWidth => FreezeCols <= 0 ? 0 : Math.Max(0, ColumnLeft(FreezeCols) - GutterWidth);
+    public double FrozenColsWidth => FreezeCols <= 0 ? 0 : Math.Max(0, ColumnRight(FreezeCols - 1) - GutterWidth);
 
     /// <summary>可纵向滚动的行数。</summary>
     public int ScrollableRowCount => Math.Max(0, RowCount - FreezeRows);
@@ -50,8 +56,6 @@ public sealed class GridModel
     public int RowCount => _sheet?.RowCount ?? 0;
 
     public int ColCount => _sheet?.ColCount ?? 0;
-
-    public double RowHeight { get; set; } = DefaultRowHeight;
 
     public double HeaderHeight { get; set; } = 26.0;
 
@@ -70,11 +74,23 @@ public sealed class GridModel
 
     public double TotalWidth => _colOffsets.Length == 0 ? 0 : _colOffsets[^1];
 
-    public double TotalHeight => HeaderHeight + (RowCount * RowHeight);
+    public double TotalHeight => HeaderHeight + RowOffset(RowCount);
 
-    public void SetSheet(Sheet? sheet, bool resetWidths = true)
+    public void SetSheet(Sheet? sheet, bool resetWidths = true) =>
+        SetSheet(sheet, resetWidths ? null : Sizes);
+
+    internal void SetSheet(Sheet? sheet, SheetSizes? sizes)
     {
         _sheet = sheet;
+        Sizes = sizes ?? new();
+        _rowDeltas = null;
+        foreach (var (row, height) in Sizes.Rows)
+        {
+            if ((uint)row < (uint)RowCount)
+            {
+                AddRowDelta(row, height - DefaultRowHeight);
+            }
+        }
         SetFreeze(FreezeRows, FreezeCols); // 换表后重新夹一次，避免旧表的冻结行数越界
         AutoFitColumns();
     }
@@ -83,7 +99,7 @@ public sealed class GridModel
     /// 真实文本测量回调：由 ExcelGrid 在初始化时注入（用当前字体/DPI 排版一次）。
     /// 为 null 时退化为按半角单位估算，保证不依赖 UI 也能算出可用的列宽。
     /// </summary>
-    public static Func<string, double>? TextMeasurer { get; set; }
+    public Func<string, double>? TextMeasurer { get; set; }
 
     /// <summary>
     /// 计算初始列宽。
@@ -99,86 +115,37 @@ public sealed class GridModel
             return;
         }
 
-        const int sampleRows = 80;
-        const int maxUnits = 110; // 约 40 个汉字，列宽上限的判定基准
-
-        var sheet = _sheet;
-        var n = sheet.ColCount;
-        var rows = Math.Min(sheet.RowCount, sampleRows);
-        var widths = new double[n];
-        var measurer = TextMeasurer;
-        var headerRow = HeaderRowIndex;
-
-        for (var c = 0; c < n; c++)
+        _colWidths = new double[ColCount];
+        for (var c = 0; c < ColCount; c++)
         {
-            var maxPx = 0.0;
-            for (var r = 0; r < rows; r++)
-            {
-                maxPx = Accumulate(sheet.Get(r, c), maxPx, measurer, maxUnits);
-                if (maxPx >= MaxColumnWidth)
-                {
-                    break;
-                }
-            }
-
-            // 表头行（字段名）是加粗画的，用常规字体量出来的宽度会差一截，
-            // 这里按加粗余量补一点，免得表头被省略号截成 "GDE_FIELD_NA…"
-            if (headerRow >= 0 && headerRow < sheet.RowCount)
-            {
-                var headerText = sheet.Get(headerRow, c);
-                if (headerText.Length != 0)
-                {
-                    var headerPx = measurer is not null
-                        ? measurer(headerText) * 1.08
-                        : DisplayWidth.Measure(headerText) * 7.2 * 1.08;
-                    if (headerPx > maxPx)
-                    {
-                        maxPx = headerPx;
-                    }
-                }
-            }
-
-            widths[c] = maxPx == double.MaxValue
-                ? MaxColumnWidth
-                : Math.Clamp(maxPx + (CellPaddingX * 2) + 1, MinColumnWidth, MaxColumnWidth);
+            _colWidths[c] = Sizes.Columns.TryGetValue(c, out var manual)
+                ? manual : MeasureColumn(c, 0, Math.Min(80, RowCount));
         }
 
-        _colWidths = widths;
         RebuildOffsets();
     }
 
-    /// <summary>累计某列已见到的最大文本宽度；返回 double.MaxValue 表示"超出上限"。</summary>
-    private static double Accumulate(string value, double current, Func<string, double>? measurer, int maxUnits)
+    internal double MeasureColumn(int col, int start, int end)
     {
-        if (value.Length == 0)
+        double Measure(int row)
         {
-            return current;
-        }
-
-        double px;
-        if (measurer is not null)
-        {
-            px = measurer(value);
-        }
-        else
-        {
-            // 没有字体测量能力时按半角单位估算
-            if (DisplayWidth.MeasureCapped(value, maxUnits) > maxUnits)
+            var value = _sheet!.GetDisplayText(row, col);
+            if (value.Length == 0)
             {
-                return double.MaxValue;
+                return 0;
             }
 
-            px = DisplayWidth.Measure(value) * 7.2;
+            var width = TextMeasurer?.Invoke(value) ?? DisplayWidth.MeasureCapped(value, 110) * 7.2;
+            return row == HeaderRowIndex ? width * 1.08 : width;
         }
 
-        return px > current ? px : current;
-    }
-
-    /// <summary>半角单位 -> 像素宽度。用经验系数即可，避免逐格测量字体。</summary>
-    public static double WidthFromUnits(int units)
-    {
-        var px = (units * 7.2) + (CellPaddingX * 2) + 1;
-        return Math.Clamp(px, MinColumnWidth, MaxColumnWidth);
+        var max = start == 0 && HeaderRowIndex >= end && HeaderRowIndex < RowCount
+            ? Measure(HeaderRowIndex) : 0;
+        for (var r = start; r < end && max < MaxAutoColumnWidth; r++)
+        {
+            max = Math.Max(max, Measure(r));
+        }
+        return Math.Clamp(Math.Ceiling(max + CellPaddingX * 2 + 1), MinColumnWidth, MaxAutoColumnWidth);
     }
 
     public void SetColumnWidth(int col, double width)
@@ -188,7 +155,7 @@ public sealed class GridModel
             return;
         }
 
-        _colWidths[col] = Math.Clamp(width, MinColumnWidth, MaxColumnWidth);
+        Sizes.Columns[col] = _colWidths[col] = Math.Max(width, MinColumnWidth);
         RebuildOffsets();
     }
 
@@ -203,7 +170,7 @@ public sealed class GridModel
             return;
         }
 
-        var offsets = new double[_colWidths.Length + 1];
+        var offsets = _colOffsets.Length == _colWidths.Length + 1 ? _colOffsets : new double[_colWidths.Length + 1];
         var acc = GutterWidth;
         offsets[0] = acc;
         for (var c = 0; c < _colWidths.Length; c++)
@@ -249,47 +216,84 @@ public sealed class GridModel
         return lo < _colWidths.Length && x < _colOffsets[lo + 1] ? lo : -1;
     }
 
-    /// <summary>行号（0-based）。y 是内容坐标，调用方需先减去表头高度。</summary>
+    public double GetRowHeight(int row) => Sizes.Rows.GetValueOrDefault(row, DefaultRowHeight);
+
+    public void SetRowHeight(int row, double height)
+    {
+        if ((uint)row >= (uint)RowCount)
+        {
+            return;
+        }
+
+        height = Math.Max(MinRowHeight, Math.Round(height));
+        var delta = height - GetRowHeight(row);
+        if (delta == 0)
+        {
+            return;
+        }
+
+        if (height == DefaultRowHeight)
+        {
+            Sizes.Rows.Remove(row);
+        }
+        else
+        {
+            Sizes.Rows[row] = height;
+        }
+        AddRowDelta(row, delta);
+    }
+
+    private void AddRowDelta(int row, double delta)
+    {
+        _rowDeltas ??= new double[RowCount + 1];
+        for (var i = row + 1; i < _rowDeltas.Length; i += i & -i)
+        {
+            _rowDeltas[i] += delta;
+        }
+    }
+
+    /// <summary>前 row 行的总高度。允许 row == RowCount，不含列标。</summary>
+    public double RowOffset(int row)
+    {
+        var y = row * DefaultRowHeight;
+        if (_rowDeltas != null)
+        {
+            for (var i = row; i > 0; i -= i & -i)
+            {
+                y += _rowDeltas[i];
+            }
+        }
+        return y;
+    }
+
+    /// <summary>按树状数组的区间高度从高位向低位查找，边界属于下一行。</summary>
     public int RowAt(double y)
     {
-        if (y < 0)
+        if (y < 0 || y >= RowOffset(RowCount))
         {
             return -1;
         }
-
-        var r = (int)(y / RowHeight);
-        return r < RowCount ? r : -1;
-    }
-
-    /// <summary>指定列区间内实际有内容的最大宽度（用于双击列边界自适应）。</summary>
-    public double MeasureColumn(int col, int maxRows, Func<int, int, string> getCell)
-    {
-        if (_sheet is null)
+        if (_rowDeltas == null)
         {
-            return MinColumnWidth;
+            return (int)(y / DefaultRowHeight);
         }
 
-        var rows = Math.Min(RowCount, maxRows);
-        var maxUnits = 0;
-        for (var r = 0; r < rows; r++)
+        var row = 0;
+        for (var step = 1 << System.Numerics.BitOperations.Log2((uint)RowCount); step > 0; step >>= 1)
         {
-            var v = getCell(r, col);
-            if (v.Length == 0)
+            var next = row + step;
+            if (next > RowCount)
             {
                 continue;
             }
 
-            var w = DisplayWidth.MeasureCapped(v, 120);
-            if (w > maxUnits)
+            var height = step * DefaultRowHeight + _rowDeltas[next];
+            if (height <= y)
             {
-                maxUnits = w;
-                if (maxUnits >= 120)
-                {
-                    break;
-                }
+                y -= height;
+                row = next;
             }
         }
-
-        return WidthFromUnits(maxUnits);
+        return row;
     }
 }

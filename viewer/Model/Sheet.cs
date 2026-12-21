@@ -20,6 +20,18 @@ public sealed class Sheet
     private readonly List<int> _lastRowWithDataByCol;
     private Dictionary<(int Row, int Col), string>? _comments;
 
+    // 保留 Excel 中的手动换行，搜索、区域复制和差异比对仍使用原有单行值。
+    private Dictionary<(int Row, int Col), string>? _multiline;
+
+    internal void AddMultilineCell(string value)
+    {
+        (_multiline ??= new())[(SourceRowCount, _curRowLen)] = _pool.Intern(value.ReplaceLineEndings("\n").Replace('\t', ' '));
+        AddCell(DisplayWidth.Flatten(value));
+    }
+
+    internal string GetDisplayText(int row, int col) =>
+        _multiline?.GetValueOrDefault((row, col)) ?? Get(row, col);
+
     private readonly StringPool _pool;
     private string[] _curRow = new string[16];
     private int _curRowLen;

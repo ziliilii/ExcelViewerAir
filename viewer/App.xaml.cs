@@ -163,6 +163,10 @@ public partial class App : Application
         {
             exitCode = SelfTest.Run(args);
         }
+        else if (Has("--grid-selftest"))
+        {
+            exitCode = GridSelfTest.Run();
+        }
         else if (Has("--layout"))
         {
             exitCode = LayoutProbe.Run(args);
@@ -362,7 +366,7 @@ internal static class MainProbe
         Console.WriteLine($"ExcelGrid.Model.Sheet  = {Describe(model.Sheet)}");
         Console.WriteLine($"Model.RowCount/ColCount= {model.RowCount} / {model.ColCount}");
         Console.WriteLine($"ActualWidth/Height     = {grid.ActualWidth} / {grid.ActualHeight}");
-        Console.WriteLine($"RowHeight/HeaderHeight = {model.RowHeight} / {model.HeaderHeight}");
+        Console.WriteLine($"RowHeight/HeaderHeight = {Controls.GridModel.DefaultRowHeight} / {model.HeaderHeight}");
         Console.WriteLine($"GutterWidth            = {model.GutterWidth}");
         Console.WriteLine($"TotalWidth/TotalHeight = {model.TotalWidth} / {model.TotalHeight}");
         Console.WriteLine($"DetectedHeaderRow      = {grid.DetectedHeaderRow}");
@@ -672,7 +676,7 @@ internal static class LayoutProbe
 
         var model = grid.Model;
         Console.WriteLine($"sheet={sheet.Name} rows={sheet.RowCount} cols={sheet.ColCount}");
-        Console.WriteLine($"GutterWidth={model.GutterWidth} HeaderHeight={model.HeaderHeight} RowHeight={model.RowHeight}");
+        Console.WriteLine($"GutterWidth={model.GutterWidth} HeaderHeight={model.HeaderHeight} RowHeight={Controls.GridModel.DefaultRowHeight}");
         Console.WriteLine($"TotalWidth={model.TotalWidth} ContentWidth={model.ContentWidth} ShowRowNumbers={model.ShowRowNumbers}");
         Console.WriteLine($"DetectedHeaderRow={grid.DetectedHeaderRow}");
         for (var c = 0; c < Math.Min(12, sheet.ColCount); c++)
@@ -719,9 +723,9 @@ internal static class LayoutProbe
         }
 
         Console.WriteLine("每行最左侧深色像素 x（用于验证是否被行号栏裁掉）：");
-        for (var r = 0; r < 12; r++)
+        for (var r = 0; r < Math.Min(12, model.RowCount); r++)
         {
-            var y = (int)(model.HeaderHeight + (r * model.RowHeight) + (model.RowHeight / 2));
+            var y = (int)(model.HeaderHeight + model.RowOffset(r) + (model.GetRowHeight(r) / 2));
             if (y >= H)
             {
                 break;
@@ -744,10 +748,11 @@ internal static class LayoutProbe
             Console.WriteLine($"  row{r,2} y={y,4} 最左深色像素 x={leftmost}  (行号栏右边界={model.GutterWidth:F0})");
         }
 
-        Console.WriteLine("每行深色像素的连续区间（列边界用）：");        for (var r = 0; r < 8; r++)
+        Console.WriteLine("每行深色像素的连续区间（列边界用）：");
+        for (var r = 0; r < Math.Min(8, model.RowCount); r++)
         {
-            var y0 = (int)(model.HeaderHeight + (r * model.RowHeight)) + 1;
-            var y1 = Math.Min(H - 1, (int)(model.HeaderHeight + ((r + 1) * model.RowHeight)) - 1);
+            var y0 = (int)(model.HeaderHeight + model.RowOffset(r)) + 1;
+            var y1 = Math.Min(H - 1, (int)(model.HeaderHeight + model.RowOffset(r + 1)) - 1);
             if (y0 >= H)
             {
                 break;

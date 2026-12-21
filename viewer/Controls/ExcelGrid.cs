@@ -50,10 +50,8 @@ public sealed class ExcelGrid : FrameworkElement
     private int _anchorRow = HeaderRowIndex;
     private int _anchorCol;
     private bool _dragging;
-    private bool _resizing;
-    private int _resizeCol = -1;
-    private double _resizeStartX;
-    private double _resizeStartWidth;
+    private (bool IsRow, int Index, double Start, double Size)? _resize;
+    private int _fitVersion;
     private SearchResult _search = SearchResult.Empty;
     private List<int> _activeRowHitCols = new();
     private int _badgeCol = -1;
@@ -69,9 +67,6 @@ public sealed class ExcelGrid : FrameworkElement
         StaysOpen = true,
     };
     private (int Row, int Col)? _hoverCell;
-
-    /// <summary>半角数字在当前字号下的估算宽度（13pt 微软雅黑约 7.2px）；随字号线性缩放。</summary>
-    private double _estimatedDigitWidth = 7.2;
 
     public ExcelGrid()
     {
@@ -153,9 +148,9 @@ public sealed class ExcelGrid : FrameworkElement
 
             _fontSizePt = v;
             RebuildTextRenderer();
+            _fitVersion++;
             _model.AutoFitColumns();
-            UpdateScrollBars();
-            InvalidateVisual();
+            RefreshGeometry();
         }
     }
 
@@ -200,7 +195,6 @@ public sealed class ExcelGrid : FrameworkElement
             }
 
             _hideHeaderRow = value;
-            ApplyFreeze();
             UpdateScrollBars();
             InvalidateVisual();
             RaiseViewportChanged();
@@ -215,20 +209,19 @@ public sealed class ExcelGrid : FrameworkElement
     /// <summary>冻结在左侧的列数（0 = 没冻）。</summary>
     public int FrozenColCount => _model.FreezeCols;
 
-    public int VisibleRowCount => Math.Max(1, (int)(ViewportHeight / _model.RowHeight));
+    public int VisibleRowCount => Math.Max(1, LastVisibleRow - TopVisibleRow + 1);
 
     /// <summary>诊断用：当前排版缓存条目数。</summary>
     public int TextLayoutCacheCount => _text?.LayoutCacheCount ?? 0;
 
-    /// <summary>当前视口顶部对应的可滚动行号（前几行冻结时不参与滚动）。</summary>
-    public int TopVisibleRow
+    private int RowAtOrLast(double y)
     {
-        get
-        {
-            var top = _model.FreezeRows + Math.Max(0, (int)(_vOffset / _model.RowHeight));
-            return Math.Min(top, Math.Max(0, _model.RowCount - 1));
-        }
+        var row = _model.RowAt(y);
+        return row < 0 ? Math.Max(0, _model.RowCount - 1) : row;
     }
+
+    public int TopVisibleRow => RowAtOrLast(_model.FrozenRowsHeight + _vOffset);
+    private int LastVisibleRow => RowAtOrLast(Math.BitDecrement(_model.FrozenRowsHeight + _vOffset + ViewportHeight));
 
     // ---------------- 冻结窗格几何 ----------------
 
@@ -249,59 +242,19 @@ public sealed class ExcelGrid : FrameworkElement
     private double ViewportWidth => Math.Max(1, ContentRight - ContentLeft);
 
     /// <summary>某个数据行的上边界；冻结行不受滚动影响，其余行减去滚动偏移。</summary>
-    private double RowTop(int row) => row < _model.FreezeRows
-        ? _model.HeaderHeight + (row * _model.RowHeight)
-        : ContentTop + ((row - _model.FreezeRows) * _model.RowHeight) - _vOffset;
+    private double RowTop(int row) =>
+        _model.HeaderHeight + _model.RowOffset(row) - (row < _model.FreezeRows ? 0 : _vOffset);
 
-    /// <summary>某个数据列的左边界；冻结列不受横向滚动影响。</summary>
-    private double ColLeft(int col) => col < _model.FreezeCols
-        ? _model.ColumnLeft(col)
-        : _model.ColumnLeft(col) - _hOffset;
+    private double RowBottom(int row) => RowTop(row) + _model.GetRowHeight(row);
 
-    /// <summary>屏幕 y → 行号（列标条带返回 -1）。</summary>
-    private int RowAtY(double y)
-    {
-        var rowH = _model.RowHeight;
-        var freeze = _model.FreezeRows;
-        var frozenBottom = _model.HeaderHeight + _model.FrozenRowsHeight;
-        if (y < _model.HeaderHeight)
-        {
-            return -1;
-        }
+    private double ColLeft(int col) => _model.ColumnLeft(col) - (col < _model.FreezeCols ? 0 : _hOffset);
 
-        if (y < frozenBottom)
-        {
-            return Math.Min(freeze - 1, (int)((y - _model.HeaderHeight) / rowH));
-        }
+    private double ColRight(int col) => ColLeft(col) + _model.GetColumnWidth(col);
 
-        var row = freeze + (int)((y - frozenBottom + _vOffset) / rowH);
-        return row < _model.RowCount ? row : -1;
-    }
+    internal int RowAtY(double y) =>
+        _model.RowAt(y - _model.HeaderHeight + (y < ContentTop ? 0 : _vOffset));
 
-    /// <summary>屏幕 x → 列号（行号栏 / 越界返回 -1）。</summary>
-    private int ColAtX(double x)
-    {
-        if (x < _model.GutterWidth)
-        {
-            return -1;
-        }
-
-        var freeze = _model.FreezeCols;
-        if (freeze > 0 && x < _model.ColumnLeft(freeze))
-        {
-            for (var c = 0; c < freeze; c++)
-            {
-                if (x < _model.ColumnRight(c))
-                {
-                    return c;
-                }
-            }
-
-            return -1;
-        }
-
-        return _model.ColumnAt(x + _hOffset);
-    }
+    private int ColAtX(double x) => _model.ColumnAt(x + (x < ContentLeft ? 0 : _hOffset));
 
     private void ApplyFreeze()
     {
@@ -391,10 +344,22 @@ public sealed class ExcelGrid : FrameworkElement
         _vBar.Visibility = needV ? Visibility.Visible : Visibility.Collapsed;
         _hBar.Visibility = needH ? Visibility.Visible : Visibility.Collapsed;
 
+        // 拉得比窗口还大的冻结区会挡住后续内容和自己的分隔线。
+        // 空间不足时仅在该方向暂时取消冻结，缩回后自动恢复。
+        ApplyFreeze();
+        var availableH = ActualHeight - (needH ? hBarH : 0);
+        var availableW = ActualWidth - (needV ? vBarW : 0);
+        if (ActualHeight > 0 && ActualWidth > 0)
+        {
+            _model.SetFreeze(
+                ContentTop + GridModel.MinRowHeight > availableH ? 0 : _model.FreezeRows,
+                ContentLeft + GridModel.MinColumnWidth > availableW ? 0 : _model.FreezeCols);
+        }
+
         // 冻结的行/列不参与滚动：滚动范围只算剩下的那部分；
         // 末尾再留出 OverscrollRows / OverscrollWidth 的余量，让最后一行、最后一列能滚离视口边缘。
         var frozenW = _model.FrozenColsWidth;
-        var scrollH = (_model.ScrollableRowCount * _model.RowHeight) + (OverscrollRows * _model.RowHeight);
+        var scrollH = totalH - ContentTop + OverscrollRows * GridModel.DefaultRowHeight;
         var scrollW = Math.Max(0, totalW - _model.GutterWidth - frozenW) + OverscrollWidth;
 
         // 可视区高度/宽度与 OnRender 用的是同一套几何：滚动条不可见时不占位，
@@ -432,13 +397,21 @@ public sealed class ExcelGrid : FrameworkElement
     internal ViewPosition CapturePosition() => new(_activeRow, _activeCol, _anchorRow, _anchorCol, _hOffset, _vOffset);
 
     public void SetSheet(Sheet? sheet, bool keepScroll) =>
-        SetSheet(sheet, keepScroll ? CapturePosition() : null);
+        SetSheet(sheet, keepScroll ? CapturePosition() : null, keepScroll ? _model.Sizes : null);
 
-    internal void SetSheet(Sheet? sheet, ViewPosition? position)
+    internal void SetSheet(Sheet? sheet, ViewPosition? position, SheetSizes? sizes)
     {
+        if (sizes != _model.Sizes)
+        {
+            EndDrag();
+        }
+        _fitVersion++;
         _model.HeaderRowIndex = _headerRowIndex;
-        _model.SetSheet(sheet);
-        ApplyFreeze();
+        _model.SetSheet(sheet, sizes);
+        if (_resize is { } drag && drag.Index >= (drag.IsRow ? _model.RowCount : _model.ColCount))
+        {
+            EndDrag();
+        }
         var view = position.GetValueOrDefault();
         var lastRow = Math.Max(0, _model.RowCount - 1);
         var lastCol = Math.Max(0, _model.ColCount - 1);
@@ -483,34 +456,17 @@ public sealed class ExcelGrid : FrameworkElement
         var contentRight = ContentRight;
         var freezeRows = _model.FreezeRows;
 
-        var rowH = _model.RowHeight;
-
-        // 可滚动行的范围（冻结行在前面，不参与滚动）
-        var firstRow = freezeRows + Math.Max(0, (int)(_vOffset / rowH));
-        var lastRow = Math.Min(sheet.RowCount - 1, freezeRows + (int)((_vOffset + (contentBottom - contentTop)) / rowH) + 1);
-
-        // 冻结列永远从 0 开始画（它们钉在最左边，不受横向滚动影响）
-        var firstCol = 0;
-        if (_model.FreezeCols == 0)
+        var firstRow = Math.Max(freezeRows, TopVisibleRow);
+        var lastRow = LastVisibleRow;
+        var firstCol = _model.ColumnAt(contentLeft + _hOffset);
+        if (firstCol < 0)
         {
-            for (var c = 0; c < sheet.ColCount; c++)
-            {
-                if (_model.ColumnRight(c) > _hOffset + contentLeft)
-                {
-                    firstCol = c;
-                    break;
-                }
-            }
+            firstCol = sheet.ColCount;
         }
-
-        var lastCol = sheet.ColCount - 1;
-        for (var c = firstCol; c < sheet.ColCount; c++)
+        var lastCol = _model.ColumnAt(contentRight + _hOffset);
+        if (lastCol < 0)
         {
-            if (ColLeft(c) > contentRight)
-            {
-                lastCol = Math.Max(firstCol, c - 1);
-                break;
-            }
+            lastCol = sheet.ColCount - 1;
         }
 
         // 冻结行同样按冻结列和滚动列分区裁剪，横向滚动时批注角标与正文始终对齐。
@@ -527,10 +483,10 @@ public sealed class ExcelGrid : FrameworkElement
                 var clip = new Rect(_model.GutterWidth, top, _model.FrozenColsWidth, height);
                 DrawCells(dc, sheet, start, end, 0, frozen - 1, clip);
             }
-            if (frozen <= lastCol)
+            if (firstCol <= lastCol)
             {
                 var clip = new Rect(contentLeft, top, Math.Max(0, contentRight - contentLeft), height);
-                DrawCells(dc, sheet, start, end, Math.Max(frozen, firstCol), lastCol, clip);
+                DrawCells(dc, sheet, start, end, firstCol, lastCol, clip);
             }
         }
 
@@ -563,7 +519,7 @@ public sealed class ExcelGrid : FrameworkElement
 
         if (_model.FreezeCols > 0)
         {
-            var x = Math.Round(_model.ColumnLeft(_model.FreezeCols)) + 0.5;
+            var x = Math.Round(ContentLeft) + 0.5;
             dc.DrawLine(pen, new Point(x, 0), new Point(x, ActualHeight));
         }
     }
@@ -577,7 +533,6 @@ public sealed class ExcelGrid : FrameworkElement
         int lastCol,
         Rect clip)
     {
-        var rowH = _model.RowHeight;
         var selTop = Math.Min(_anchorRow, _activeRow);
         var selBottom = Math.Max(_anchorRow, _activeRow);
         var selLeft = Math.Min(_anchorCol, _activeCol);
@@ -589,6 +544,7 @@ public sealed class ExcelGrid : FrameworkElement
         for (var r = firstRow; r <= lastRow; r++)
         {
             var y = RowTop(r);
+            var rowH = _model.GetRowHeight(r);
             var isFrozenRow = r < freezeRows;
             var isDetectedHeader = r == _headerRowIndex;
             var isSearchRow = _search.RowIsHit(r);
@@ -647,45 +603,19 @@ public sealed class ExcelGrid : FrameworkElement
                     dc.Pop();
                 }
 
-                var value = sheet.Get(r, c);
+                var value = sheet.GetDisplayText(r, c);
                 if (value.Length == 0)
                 {
                     continue;
                 }
 
-                var x = ColLeft(c);
-                var w = _model.GetColumnWidth(c);
-
-                if (isFrozenRow)
-                {
-                    // 表头块：加粗左对齐（字段名行更明显），长文本照旧省略
-                    if (isDetectedHeader)
-                    {
-                        _boldText!.Draw(dc, value, CellTextRenderer.AlignLeft, x + GridModel.CellPaddingX, y, w - (GridModel.CellPaddingX * 2), rowH);
-                    }
-                    else
-                    {
-                        _text!.Draw(dc, value, CellTextRenderer.AlignCenter, x + 2, y, w - 4, rowH);
-                    }
-                }
-                else if (isDetectedHeader)
-                {
-                    // 字段名行：加粗显示，长字段名仍然靠 TextFormatter 省略
-                    _boldText!.Draw(dc, value, CellTextRenderer.AlignLeft, x + GridModel.CellPaddingX, y, w - (GridModel.CellPaddingX * 2), rowH);
-                }
-                else if (LooksNumeric(value))
-                {
-                    // 数字右对齐：配表里数值列很多，右对齐方便快速比对位数。
-                    // 这里用半角单位估算文本宽度（数字等宽，误差很小），避免为对齐多做一次排版。
-                    var units = DisplayWidth.Measure(value);
-                    var tw = units * _estimatedDigitWidth;
-                    var tx = Math.Max(x + 1, x + w - GridModel.CellPaddingX - tw);
-                    _text!.Draw(dc, value, CellTextRenderer.AlignLeft, tx, y, w - GridModel.CellPaddingX, rowH);
-                }
-                else
-                {
-                    _text!.Draw(dc, value, CellTextRenderer.AlignLeft, x + GridModel.CellPaddingX, y, w - (GridModel.CellPaddingX * 2), rowH);
-                }
+                var padding = TextPadding(r);
+                var alignment = isDetectedHeader ? CellTextRenderer.AlignLeft
+                    : isFrozenRow ? CellTextRenderer.AlignCenter
+                    : LooksNumeric(value) ? CellTextRenderer.AlignRight : CellTextRenderer.AlignLeft;
+                var renderer = isDetectedHeader ? _boldText! : _text!;
+                renderer.Draw(dc, value, alignment, ColLeft(c) + padding, y,
+                    _model.GetColumnWidth(c) - padding * 2, rowH, wrap: true);
             }
         }
 
@@ -693,7 +623,7 @@ public sealed class ExcelGrid : FrameworkElement
         linePen.Freeze();
         for (var r = firstRow; r <= lastRow + 1; r++)
         {
-            var y = Math.Round(RowTop(r)) + 0.5;
+            var y = Math.Round(r == firstRow ? RowTop(r) : RowBottom(r - 1)) + 0.5;
             if (y < clip.Y - 1 || y > clip.Bottom + 1)
             {
                 continue;
@@ -705,7 +635,7 @@ public sealed class ExcelGrid : FrameworkElement
         var lastLineCol = Math.Min(lastCol + 1, sheet.ColCount);
         for (var c = firstCol; c <= lastLineCol; c++)
         {
-            var x = Math.Round(ColLeft(c)) + 0.5;
+            var x = Math.Round(c == firstCol ? ColLeft(c) : ColRight(c - 1)) + 0.5;
             if (x < clip.X - 1 || x > clip.Right + 1)
             {
                 continue;
@@ -714,24 +644,24 @@ public sealed class ExcelGrid : FrameworkElement
             dc.DrawLine(linePen, new Point(x, clip.Y), new Point(x, clip.Bottom));
         }
 
-        if (selRight >= selLeft && selBottom >= selTop)
+        if (selRight >= firstCol && selLeft <= lastCol && selBottom >= firstRow && selTop <= lastRow)
         {
             var x0 = ColLeft(selLeft);
-            var x1 = ColLeft(selRight) + _model.GetColumnWidth(selRight);
+            var x1 = ColRight(selRight);
             var y0 = RowTop(selTop);
-            var y1 = y0 + ((selBottom - selTop + 1) * rowH);
+            var y1 = RowBottom(selBottom);
             var selPen = new Pen(_theme.SelectionBorder, 1.4);
             selPen.Freeze();
             dc.DrawRectangle(null, selPen, new Rect(x0, y0, Math.Max(1, x1 - x0), Math.Max(1, y1 - y0)));
         }
 
         // 当前搜索命中行：整行描边，配合状态栏“第 n / m 条”定位
-        if (_search.HasHits && _activeRow >= freezeRows && _search.RowIsHit(_activeRow))
+        if (_search.HasHits && _activeRow >= Math.Max(freezeRows, firstRow) && _activeRow <= lastRow && _search.RowIsHit(_activeRow))
         {
             var y0 = RowTop(_activeRow);
             var pen = new Pen(_theme.ActiveMatchBorder, 2);
             pen.Freeze();
-            dc.DrawRectangle(null, pen, new Rect(clip.X + 1, y0 + 1, Math.Max(1, clip.Width - 2), rowH - 2));
+            dc.DrawRectangle(null, pen, new Rect(clip.X + 1, y0 + 1, Math.Max(1, clip.Width - 2), _model.GetRowHeight(_activeRow) - 2));
         }
 
         dc.Pop();
@@ -742,22 +672,30 @@ public sealed class ExcelGrid : FrameworkElement
         var h = _model.HeaderHeight;
         dc.DrawRectangle(_theme.HeaderBackground, null, new Rect(0, 0, ActualWidth, h));
 
-        dc.PushClip(new RectangleGeometry(new Rect(_model.GutterWidth, 0, Math.Max(0, ActualWidth - _model.GutterWidth), h)));
         var pen = new Pen(_theme.HeaderLine, 1);
         pen.Freeze();
-        for (var c = firstCol; c <= lastCol; c++)
+
+        // 表头与内容按同一条冻结边界裁剪，滚动列不能覆盖冻结列的文字和分隔线。
+        void DrawRange(int start, int end, double left, double right)
         {
-            var x = ColLeft(c);
-            var w = _model.GetColumnWidth(c);
-            _text!.Draw(dc, ColumnName(c), CellTextRenderer.AlignCenter, x + 2, 0, w - 4, h);
-            var lineX = Math.Round(x) + 0.5;
-            if (lineX > _model.GutterWidth)
+            if (start > end || right <= left)
             {
+                return;
+            }
+            dc.PushClip(new RectangleGeometry(new Rect(left, 0, right - left, h)));
+            for (var c = start; c <= end; c++)
+            {
+                var x = ColLeft(c);
+                var w = _model.GetColumnWidth(c);
+                _text!.Draw(dc, ColumnName(c), CellTextRenderer.AlignCenter, x + 2, 0, w - 4, h);
+                var lineX = Math.Round(x + w) + 0.5;
                 dc.DrawLine(pen, new Point(lineX, 4), new Point(lineX, h - 2));
             }
+            dc.Pop();
         }
 
-        dc.Pop();
+        DrawRange(0, _model.FreezeCols - 1, _model.GutterWidth, ContentLeft);
+        DrawRange(firstCol, lastCol, ContentLeft, ContentRight);
 
         var bottomPen = new Pen(_theme.HeaderLine, 1);
         bottomPen.Freeze();
@@ -772,8 +710,8 @@ public sealed class ExcelGrid : FrameworkElement
         }
 
         var w = _model.GutterWidth;
-        var top = Math.Max(_model.HeaderHeight, RowTop(firstRow));
-        var bottom = Math.Min(ContentBottom, RowTop(lastRow) + _model.RowHeight);
+        var top = Math.Max(firstRow < _model.FreezeRows ? _model.HeaderHeight : ContentTop, RowTop(firstRow));
+        var bottom = Math.Min(ContentBottom, RowBottom(lastRow));
         if (bottom <= top)
         {
             return;
@@ -782,17 +720,21 @@ public sealed class ExcelGrid : FrameworkElement
         dc.DrawRectangle(_theme.GutterBackground, null, new Rect(0, top, w, bottom - top));
         dc.PushClip(new RectangleGeometry(new Rect(0, top, w, bottom - top)));
 
-        var rowH = _model.RowHeight;
+        var linePen = new Pen(_theme.HeaderLine, 1);
+        linePen.Freeze();
         var selTop = Math.Min(_anchorRow, _activeRow);
         var selBottom = Math.Max(_anchorRow, _activeRow);
         for (var r = firstRow; r <= lastRow; r++)
         {
             var y = RowTop(r);
+            var rowH = _model.GetRowHeight(r);
             if (r >= selTop && r <= selBottom)
             {
                 dc.DrawRectangle(_theme.SelectionBackground, null, new Rect(0, y, w, rowH));
             }
 
+            var lineY = Math.Round(y + rowH) - 0.5;
+            dc.DrawLine(linePen, new Point(3, lineY), new Point(w, lineY));
             _text!.Draw(dc, (r + 1).ToString(), CellTextRenderer.AlignCenter, 2, y, w - 6, rowH);
         }
 
@@ -897,10 +839,9 @@ public sealed class ExcelGrid : FrameworkElement
 
         _text = new CellTextRenderer(regular, _fontSizePt, dpi, _theme.CellText);
         _boldText = new CellTextRenderer(bold, _fontSizePt, dpi, _theme.CellText);
-        _estimatedDigitWidth = _fontSizePt * (7.2 / 13.0);
 
         // 列宽自适应复用同一个排版器，量过的宽度会被缓存
-        GridModel.TextMeasurer = _text.Measure;
+        _model.TextMeasurer = _text.Measure;
     }
 
     // ---------------- 鼠标交互 ----------------
@@ -973,20 +914,32 @@ public sealed class ExcelGrid : FrameworkElement
         Focus();
         var p = e.GetPosition(this);
 
+        var edge = HitEdge(p);
+        if (edge is { } target)
+        {
+            e.Handled = true;
+            _fitVersion++;
+            if (e.ClickCount == 2)
+            {
+                if (target.IsRow)
+                {
+                    AutoFitRow(target.Index);
+                }
+                else
+                {
+                    _ = AutoFitColumnAsync(target.Index);
+                }
+            }
+            else if (CaptureMouse())
+            {
+                _resize = (target.IsRow, target.Index, target.IsRow ? p.Y : p.X,
+                    target.IsRow ? _model.GetRowHeight(target.Index) : _model.GetColumnWidth(target.Index));
+            }
+            return;
+        }
+
         if (p.Y <= _model.HeaderHeight)
         {
-            var edge = HitColumnEdge(p.X, out _);
-            if (edge >= 0)
-            {
-                _resizing = true;
-                _resizeCol = edge;
-                _resizeStartX = p.X;
-                _resizeStartWidth = _model.GetColumnWidth(edge);
-                CaptureMouse();
-                e.Handled = true;
-                return;
-            }
-
             var headerCol = ColAtX(p.X);
             if (headerCol >= 0)
             {
@@ -1010,7 +963,7 @@ public sealed class ExcelGrid : FrameworkElement
 
         if (e.ClickCount == 2)
         {
-            AutoFitColumn(col);
+            _ = AutoFitColumnAsync(col);
             return;
         }
 
@@ -1026,11 +979,17 @@ public sealed class ExcelGrid : FrameworkElement
         base.OnMouseMove(e);
         var p = e.GetPosition(this);
 
-        if (_resizing && _resizeCol >= 0)
+        if (_resize is { } drag)
         {
-            _model.SetColumnWidth(_resizeCol, _resizeStartWidth + (p.X - _resizeStartX));
-            UpdateScrollBars();
-            InvalidateVisual();
+            if (drag.IsRow)
+            {
+                _model.SetRowHeight(drag.Index, drag.Size + p.Y - drag.Start);
+            }
+            else
+            {
+                _model.SetColumnWidth(drag.Index, drag.Size + p.X - drag.Start);
+            }
+            RefreshGeometry();
             return;
         }
 
@@ -1051,31 +1010,35 @@ public sealed class ExcelGrid : FrameworkElement
         }
 
         TrackComment(p);
-        if (p.Y <= _model.HeaderHeight)
+        Cursor = HitEdge(p) switch
         {
-            Cursor = HitColumnEdge(p.X, out _) >= 0 ? Cursors.SizeWE : Cursors.Arrow;
-        }
-        else if (Cursor != Cursors.Arrow)
-        {
-            Cursor = Cursors.Arrow;
-        }
+            { IsRow: true } => Cursors.SizeNS,
+            { IsRow: false } => Cursors.SizeWE,
+            _ => Cursors.Arrow,
+        };
     }
 
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonUp(e);
-        if (_resizing)
-        {
-            _resizing = false;
-            _resizeCol = -1;
-            ReleaseMouseCapture();
-        }
+        EndDrag();
+    }
 
-        if (_dragging)
+    private void EndDrag()
+    {
+        _resize = null;
+        _dragging = false;
+        if (IsMouseCaptured)
         {
-            _dragging = false;
             ReleaseMouseCapture();
         }
+    }
+
+    protected override void OnLostMouseCapture(MouseEventArgs e)
+    {
+        base.OnLostMouseCapture(e);
+        _resize = null;
+        _dragging = false;
     }
 
     protected override void OnMouseWheel(MouseWheelEventArgs e)
@@ -1115,10 +1078,10 @@ public sealed class ExcelGrid : FrameworkElement
                 MoveActive(0, 1, shift);
                 break;
             case Key.PageUp:
-                MoveActive(-VisibleRowCount, 0, shift);
+                MovePage(-1, shift);
                 break;
             case Key.PageDown:
-                MoveActive(VisibleRowCount, 0, shift);
+                MovePage(1, shift);
                 break;
             case Key.Home:
                 if (ctrl)
@@ -1154,6 +1117,17 @@ public sealed class ExcelGrid : FrameworkElement
         {
             e.Handled = true;
         }
+    }
+
+    private void MovePage(int direction, bool extend)
+    {
+        if (_model.RowCount == 0)
+        {
+            return;
+        }
+        var y = _model.RowOffset(_activeRow) + direction * ViewportHeight;
+        var target = RowAtOrLast(Math.Max(0, y));
+        MoveActive(target == _activeRow ? direction : target - _activeRow, 0, extend);
     }
 
     private void MoveActive(int rowDelta, int colDelta, bool extendSelection)
@@ -1227,10 +1201,8 @@ public sealed class ExcelGrid : FrameworkElement
         _activeCol = col;
 
         // 目标行落在视口上方 1/3 处，上下都留出上下文（冻结行不占可滚动区）
-        var viewportRows = VisibleRowCount;
-        var scrollRow = Math.Max(0, row - _model.FreezeRows);
-        var desiredTop = Math.Max(0, scrollRow - (viewportRows / 3));
-        _vOffset = Math.Min(desiredTop * _model.RowHeight, _vBar.Maximum);
+        var desiredTop = _model.RowOffset(row) - _model.FrozenRowsHeight - ViewportHeight / 3;
+        _vOffset = Math.Clamp(desiredTop, 0, _vBar.Maximum);
         _vBar.Value = _vOffset;
 
         EnsureVisible(row, col);
@@ -1250,14 +1222,14 @@ public sealed class ExcelGrid : FrameworkElement
 
     private void EnsureVisible(int row, int col)
     {
-        var rowH = _model.RowHeight;
-        var viewH = Math.Max(rowH, ViewportHeight);
+        var viewH = ViewportHeight;
 
         // 冻结块里的行永远看得见，不需要滚动
         if (row >= _model.FreezeRows && row < _model.RowCount)
         {
-            var top = (row - _model.FreezeRows) * rowH;
-            if (top < _vOffset)
+            var rowH = _model.GetRowHeight(row);
+            var top = _model.RowOffset(row) - _model.FrozenRowsHeight;
+            if (top < _vOffset || rowH >= viewH)
             {
                 _vOffset = top;
             }
@@ -1277,7 +1249,7 @@ public sealed class ExcelGrid : FrameworkElement
             var left = _model.ColumnLeft(col) - _model.GutterWidth - frozenW;
             var right = left + _model.GetColumnWidth(col);
             var viewW = Math.Max(40, ViewportWidth);
-            if (left < _hOffset)
+            if (left < _hOffset || right - left >= viewW)
             {
                 _hOffset = Math.Max(0, left);
             }
@@ -1306,42 +1278,97 @@ public sealed class ExcelGrid : FrameworkElement
         InvalidateVisual();
     }
 
-    private int HitColumnEdge(double x, out double edgeX)
+    // 从分隔线前方命中对应行/列，独立检查冻结边界，避免拖到被遮挡的格子。
+    internal (bool IsRow, int Index)? HitEdge(Point p)
     {
-        edgeX = 0;
-        var count = Math.Max(1, _model.ColCount);
-        for (var c = 0; c < count; c++)
+        const double tolerance = 3.5;
+        if (p.Y >= 0 && p.Y <= _model.HeaderHeight && p.X >= _model.GutterWidth && p.X < ContentRight)
         {
-            var right = ColLeft(c) + _model.GetColumnWidth(c);
-            if (Math.Abs(x - right) <= 3)
+            if (_model.FreezeCols > 0 && Math.Abs(p.X - ContentLeft) <= tolerance)
             {
-                edgeX = right;
-                return c;
+                return (false, _model.FreezeCols - 1);
+            }
+            var col = ColAtX(p.X - tolerance);
+            if (col >= 0 && Math.Abs(p.X - ColRight(col)) <= tolerance)
+            {
+                return (false, col);
             }
         }
-
-        return -1;
+        else if (p.X >= 0 && p.X < _model.GutterWidth && p.Y > _model.HeaderHeight && p.Y < ContentBottom)
+        {
+            if (_model.FreezeRows > 0 && Math.Abs(p.Y - ContentTop) <= tolerance)
+            {
+                return (true, _model.FreezeRows - 1);
+            }
+            var row = RowAtY(p.Y - tolerance);
+            if (row >= 0 && Math.Abs(p.Y - RowBottom(row)) <= tolerance)
+            {
+                return (true, row);
+            }
+        }
+        return null;
     }
 
-    private void AutoFitColumn(int col)
+    private double TextPadding(int row) =>
+        row < _model.FreezeRows && row != _headerRowIndex ? 2 : GridModel.CellPaddingX;
+
+    internal void AutoFitRow(int row)
     {
-        var sheet = Sheet;
-        if (sheet is null)
+        if (Sheet is not { } sheet || (uint)row >= (uint)sheet.RowCount)
         {
             return;
         }
+        var renderer = row == _headerRowIndex ? _boldText! : _text!;
+        var height = GridModel.DefaultRowHeight;
+        for (var c = 0; c < sheet.ColCount; c++)
+        {
+            var value = sheet.GetDisplayText(row, c);
+            if (value.Length > 0)
+            {
+                var width = _model.GetColumnWidth(c) - 2 * TextPadding(row);
+                height = Math.Max(height, Math.Ceiling(renderer.WrappedHeight(value, width)) + 4);
+            }
+        }
+        _model.SetRowHeight(row, height);
+        RefreshGeometry();
+    }
 
-        var w = _model.MeasureColumn(col, 400, (r, c) => sheet.Get(r, c));
-        _model.SetColumnWidth(col, w + 8);
-        UpdateScrollBars();
-        InvalidateVisual();
+    internal async Task AutoFitColumnAsync(int col)
+    {
+        // 双击时扫描整列，遇到长列分批让出 UI 线程。切表或再次拖动时丢弃旧结果。
+        var version = ++_fitVersion;
+        var width = GridModel.MinColumnWidth;
+        const int batch = 512;
+        for (var start = 0; start < _model.RowCount; start += batch)
+        {
+            width = Math.Max(width, _model.MeasureColumn(col, start, Math.Min(start + batch, _model.RowCount)));
+            if (width >= GridModel.MaxAutoColumnWidth || start + batch >= _model.RowCount)
+            {
+                break;
+            }
+            await Dispatcher.Yield(DispatcherPriority.Background);
+            if (version != _fitVersion)
+            {
+                return;
+            }
+        }
+        _model.SetColumnWidth(col, width);
+        RefreshGeometry();
     }
 
     public void AutoFitAllColumns()
     {
+        _fitVersion++;
+        _model.Sizes.Columns.Clear();
         _model.AutoFitColumns();
+        RefreshGeometry();
+    }
+
+    private void RefreshGeometry()
+    {
         UpdateScrollBars();
         InvalidateVisual();
+        RaiseViewportChanged();
     }
 
     private void RefreshActiveRowHits()
@@ -1378,7 +1405,7 @@ public sealed class ExcelGrid : FrameworkElement
     public string GetActiveCellText()
     {
         var sheet = Sheet;
-        return sheet is null ? string.Empty : sheet.Get(_activeRow, _activeCol);
+        return sheet is null ? string.Empty : sheet.GetDisplayText(_activeRow, _activeCol);
     }
 
     private void CopySelectionToClipboard()

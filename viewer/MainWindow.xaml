@@ -213,7 +213,7 @@
                     <DockPanel Grid.Column="2">
                         <CheckBox x:Name="AutoRefresh" Foreground="{DynamicResource TextPrimaryBrush}" Content="自动刷新" IsChecked="True"
                                   Margin="10,0" VerticalAlignment="Center"
-                                  ToolTip="自动刷新所有已打开的文件，保留工作表、选区和搜索条件" />
+                                  ToolTip="自动刷新所有已打开的文件，保留工作表、行高、列宽、选区和搜索条件" />
                         <TextBlock DockPanel.Dock="Right" x:Name="LoadTimeText"
                                    Style="{StaticResource StatusText}" Margin="0" />
                         <TextBlock x:Name="FileInfoText" Style="{StaticResource StatusText}"

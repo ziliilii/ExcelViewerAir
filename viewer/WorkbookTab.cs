@@ -23,6 +23,24 @@ internal sealed class WorkbookTab(string path)
     public int Index { get; private set; } = -1;
     public Sheet? Sheet { get; private set; }
     public ExcelGrid.ViewPosition? Position { get; set; }
+    private readonly Dictionary<string, SheetSizes> _sizes = new(StringComparer.OrdinalIgnoreCase);
+
+    public SheetSizes? CurrentSizes
+    {
+        get
+        {
+            if (Sheet == null)
+            {
+                return null;
+            }
+            if (!_sizes.TryGetValue(Sheet.Name, out var sizes))
+            {
+                _sizes[Sheet.Name] = sizes = new();
+            }
+            return sizes;
+        }
+    }
+
     public string Query { get; set; } = "";
     public string Status { get; private set; } = "";
     public string? Error { get; private set; }

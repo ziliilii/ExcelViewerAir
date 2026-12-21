@@ -274,7 +274,7 @@ public partial class MainWindow
         BuildSheetTabs();
 
         Grid.DetectedHeaderRow = _sheet == null ? -1 : HeaderDetection.Detect(_sheet).HeaderRowIndex;
-        Grid.SetSheet(_sheet, tab?.Position);
+        Grid.SetSheet(_sheet, tab?.Position, tab?.CurrentSizes);
         if (_sheet == null)
         {
             if (tab?.Loading == true && tab.Error == null)
@@ -296,7 +296,7 @@ public partial class MainWindow
             }
             else if (Grid.DetectedHeaderRow > 0)
             {
-                Grid.ScrollToRowOffset((Grid.DetectedHeaderRow - 1) * Grid.Model.RowHeight);
+                Grid.ScrollToRowOffset(Grid.Model.RowOffset(Grid.DetectedHeaderRow - 1));
             }
         }
 
@@ -874,7 +874,7 @@ public partial class MainWindow
             return;
         }
 
-        var text = sheet.Get(Grid.ActiveRow, Grid.ActiveCol);
+        var text = Grid.GetActiveCellText();
         if (text.Length == 0)
         {
             return;
@@ -943,7 +943,7 @@ public partial class MainWindow
 
         var row = Grid.ActiveRow;
         var col = Grid.ActiveCol;
-        var text = sheet.Get(row, col);
+        var text = sheet.GetDisplayText(row, col);
 
         PreviewAddress.Text = $"{ExcelGrid.ColumnName(col)}{row + 1}";
         PreviewMeta.Text = text.Length == 0
@@ -1205,6 +1205,8 @@ public partial class MainWindow
             "Ctrl+ +/-     放大 / 缩小字号\n" +
             "Ctrl+P        收起 / 展开内容预览条\n" +
             "Esc           清除搜索\n\n" +
+            "拖动列标右边界或行号下边界调整尺寸，双击边界自动适配。\n" +
+            "拉高行后文字自动换行，刷新时保留已调整的尺寸。\n\n" +
             "底部的内容预览条默认展开：选中格子就显示它的完整内容（长文本自动换行 + 可滚动）。\n" +
             "分隔线可以上下拖动改高度；想让出空间就按 Ctrl+P 收起，再按一次即可恢复。";
 
